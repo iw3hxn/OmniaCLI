@@ -203,6 +203,8 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # the detail of a row of the slowest pages, as the table (from the developer up); Odoo's profiler of
               # an instance, the machine's admins only (AD-019, «Dettaglio di una pagina e profilazione»)
               "instance_monitor_page": "developer",
+              # who logged in to an instance's Odoo and from which address (odoologins.py): its admins
+              "instance_logins": "admin",
               **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")},
               # a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the machine's admins only
               **{t: "admin" for t in WORKSPACE_ADMIN_TOOLS},
@@ -1902,6 +1904,23 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             raise ToolError("This OmniaCLI has no detail of the slowest pages through MCP")
         inst = instance(server_name, role, ctx)
         code, data = api["monitor_page"](inst, path, period, as_principal(ctx))
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def instance_logins(server_name: str, role: str, ctx: Context, period: str = "7d") -> dict:
+        """(admin token) The logins to an instance's Odoo over a period (24h,
+        7d, 30d or 90d), read from its log as the Monitoring tab shows them:
+        totals (ok, failed, people, addresses), series by hour (24h) or day,
+        the people (login) and the addresses (ip, private) with their counts,
+        the addresses with 10 failed logins or more (failing), the last 50
+        (recent). read: whether the instance's log is read. Read only."""
+        need(ctx, "instance_logins")
+        if api.get("logins") is None:
+            raise ToolError("This OmniaCLI has no logins of Odoo through MCP")
+        inst = instance(server_name, role, ctx)
+        code, data = await asyncio.to_thread(api["logins"], inst, period, as_principal(ctx))
         if code >= 400:
             raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
         return data

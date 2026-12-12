@@ -63,6 +63,8 @@ V1_WORKSPACE_TOOLS = {
     ("GET", "/api/v1/instances/{server}/{role}/monitor"): ("instance_monitor",),
     # the detail of a row of its slowest pages (AD-019, «Dettaglio di una pagina e profilazione»), as the table
     ("GET", "/api/v1/instances/{server}/{role}/monitor/page"): ("instance_monitor_page",),
+    # who logged in to its Odoo and from which address (odoologins.py): its admins, as the Monitoring tab's section
+    ("GET", "/api/v1/instances/{server}/{role}/logins"): ("instance_logins",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/enable"): ("pitr_enable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/disable"): ("pitr_disable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/settings"): ("set_pitr_days",),

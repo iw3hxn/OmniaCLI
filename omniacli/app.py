@@ -459,7 +459,7 @@ WORKSPACE_ROUTES = frozenset({
     # the detail of a row of its slowest pages, as the table (Odoo's profiler is the machine's admins')
     "/api/servers/{server}/{role}/monitor/page",
     # the logins of its Odoo's users (odoologins.py): its admins
-    "/api/servers/{server}/{role}/logins",
+    "/api/servers/{server}/{role}/logins", "/api/v1/instances/{server}/{role}/logins",
     "/api/servers/{server}/{role}/database", "/api/servers/{server}/{role}/database/terminate",
     "/servers/{server}/{role}/restart", "/servers/{server}/{role}/start", "/servers/{server}/{role}/stop",
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
@@ -1882,6 +1882,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "pitr": lambda *a, **k: pitr_act(*a, **k),
                                              # the monitor of an instance (UX-018): the pages' code
                                              "monitor": lambda *a, **k: instance_monitor_view(*a, **k),
+                                             # the logins of its Odoo (odoologins.py): the pages' code
+                                             "logins": lambda *a, **k: odoo_logins_view(*a, **k),
                                              # a row of its slowest pages and Odoo's profiler: the pages' code
                                              "monitor_page": lambda *a, **k: monitor_page_view(*a, **k),
                                              "profiling": lambda *a, **k: profiling_act(*a, **k),
@@ -37303,6 +37305,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                             description="1h, 24h (the default), 7d or 14d"),
                                         me: Principal = Depends(api_token)):
         return api_answer(*monitor_page_view(api_instance(me, server, role), path, period, me))
+
+    @api_router.get(P + "/instances/{server}/{role}/logins", summary="Read the logins to an instance's Odoo",
+                    description="The logins to the instance's Odoo read from its log (Odoo 15 and later write them at "
+                                "INFO), as the Monitoring tab shows them: totals (ok, failed, people, addresses), "
+                                "series by hour (24h) or day, the people and the addresses with their counts, the "
+                                "addresses with 10 failed logins or more, the last 50. An admin token, the machine's "
+                                "or the instance's workspace's: a login and an address are a person's.")
+    async def api_instance_logins(server: str = PathParam(description="The server's name"),
+                                  role: str = PathParam(description="production or test"),
+                                  period: str = Query(odoologins.DEFAULT_PERIOD, description="24h, 7d (the default), "
+                                                                                             "30d or 90d"),
+                                  me: Principal = Depends(api_token)):
+        return api_answer(*await asyncio.to_thread(odoo_logins_view, api_instance(me, server, role), period, me))
 
     @api_router.get(P + "/instances/{server}/{role}/profiling", summary="Read Odoo's profiler of an instance",
                     description="Whether the window of Odoo's profiler is open and until when (until: Unix time), who "

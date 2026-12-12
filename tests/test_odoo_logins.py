@@ -10,11 +10,13 @@ import os
 import time
 from pathlib import Path
 
-from omniacli import instancelog, odoolog, odoologins
+from omniacli import audit, instancelog, odoolog, odoologins
 from omniacli.instancemonitor import InstanceHistory
 
+from .test_api_handover_move import tokens
 from .test_app import AUTH, client  # noqa: F401 - the client fixture
 from .test_instance_log import NOW, _Inst, _write, access, record
+from .test_mcp import HEADERS, call
 from .test_workspaces import post_as, workspaces  # noqa: F401 - the workspaces fixture
 
 USERS = "odoo.addons.base.models.res_users"
@@ -142,3 +144,31 @@ async def test_the_route_for_the_admins_of_the_instance(workspaces, client):  # 
     assert 'data-tab="logins"' not in page
     page = (await client.get("/servers/srv", headers=post_as("luca"))).text
     assert 'data-mon="logins"' not in page
+
+
+async def test_the_rest_api_and_mcp_answer_as_the_route(workspaces, client):  # noqa: F811
+    """MCP with REST (Carlo's rule): GET /api/v1/instances/{server}/{role}/logins and the tool instance_logins answer
+    as the page's route, one function, an admin token's (the machine's or its workspace's), never a developer's."""
+    app = client.app
+    now = int(time.time())
+    app.state.instance_log.logins.add("srv/production", [
+        {"t": now - 120, "ok": True, "login": "mario", "ip": "198.51.100.7"},
+        {"t": now - 60, "ok": False, "login": "eva", "ip": "198.51.100.8"}], now=now)
+    page = (await client.get("/api/servers/srv/production/logins?period=24h", headers={"Authorization": AUTH})).json()
+    found = await tokens(client)
+    for who in ("admin", "workspace"):
+        rest = await client.get("/api/v1/instances/srv/production/logins", params={"period": "24h"}, headers=found[who])
+        assert rest.status_code == 200, rest.text
+        assert rest.json()["totals"] == page["totals"] and rest.json()["recent"] == page["recent"]
+    rest = await client.get("/api/v1/instances/srv/production/logins", headers=found["developer"])
+    assert rest.status_code == 403
+    bad = await client.get("/api/v1/instances/srv/production/logins", params={"period": "1y"}, headers=found["admin"])
+    assert bad.status_code == 400
+    tool = await call(client, "instance_logins", headers={**HEADERS, **found["admin"]}, server_name="srv",
+                      role="production", period="24h")
+    assert tool["totals"] == page["totals"] and set(tool) == set(page)
+    refused = await call(client, "instance_logins", headers={**HEADERS, **found["developer"]}, server_name="srv",
+                         role="production")
+    assert "needs an MCP token with role admin" in refused["error"]
+    # read by a token: in the access log as a sensitive read
+    assert "/api/v1/instances/{server}/{role}/logins" in audit.SENSITIVE_READS

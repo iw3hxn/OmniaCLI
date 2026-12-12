@@ -289,13 +289,13 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/sso/save"), ("POST", "/api/workspaces/{workspace}/sso/delete"),
         ("GET", "/workspaces/{workspace}/audit"), ("GET", "/api/workspaces/{workspace}/audit/export"),
         # who logged in to an instance's Odoo and from which address (odoologins.py), as the workspace's audit
-        ("GET", "/api/servers/{server}/{role}/logins"))},
+        ("GET", "/api/servers/{server}/{role}/logins"), ("GET", "/api/v1/instances/{server}/{role}/logins"))},
     **{(m, p): PLUGIN_ACTION for m, p in (
         ("POST", "/servers/{server}/{role}/x/{plugin}/{action}"), ("POST", "/servers/{server}/x/{plugin}/{action}"))},
 }
 
 # the MCP tools (mcp_server.py) and the capability each needs; run_action's is its action's
-TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page": "logs",
+TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page": "logs", "instance_logins": "people",
          "restart_instance": "run", "start_instance": "run", "stop_instance": "run", "stop_job": "run",
          "update_test": "code", "update_production": "code", "list_deploys": "code", "deploy_back": "code",
          "backup_test": "backup", "backup": "backup", "verify_backup": "backup", "full_archive": "backup",

@@ -34,6 +34,7 @@ SENSITIVE_READS = {
     "/api/servers/{server}/{role}/monitor/page": "monitor of the instance (a page's detail)",
     # who logged in to its Odoo and from which address (odoologins.py)
     "/api/servers/{server}/{role}/logins": "logins to Odoo of the instance (people and addresses)",
+    "/api/v1/instances/{server}/{role}/logins": "logins to Odoo of the instance (people and addresses, REST API)",
     "/api/v1/instances/{server}/{role}/monitor/page": "monitor of the instance (a page's detail, REST API)",
     "/api/servers/{server}/{role}/profiling": "Odoo's profiles of the instance",
     "/api/v1/instances/{server}/{role}/profiling": "Odoo's profiles of the instance (REST API)",

@@ -4106,6 +4106,10 @@ breaks writes lines of its own choosing into Odoo's log: the line Odoo
 appends the real address to is counted as failed, but a forged line before
 it cannot be told from a real one.
 
+The REST API (`GET /api/v1/instances/<server>/<role>/logins?period=7d`) and MCP
+(`instance_logins`) answer the same, for an admin token of the machine or of
+the instance's workspace; each read is in the access log.
+
 ### The database: its health, back to a minute
 
 **Monitoring › Database** of an instance (developers; Docker Compose and venv)
