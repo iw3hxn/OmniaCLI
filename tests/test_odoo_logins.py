@@ -7,8 +7,12 @@ the route for the instance's admins only."""
 
 import json
 import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
+
+import pytest
 
 from omniacli import audit, instancelog, odoolog, odoologins
 from omniacli.instancemonitor import InstanceHistory
@@ -206,3 +210,63 @@ async def test_a_deleted_server_takes_its_logins_with_it(client):  # noqa: F811
         job = await wait_job(client, resp.json()["job"])
         assert job["status"] == "success", job["lines"]
     assert not (archive.root / "srv").exists()
+
+
+NODE_DOM = r"""
+const made = {};
+function el(name) {
+  return made[name] || (made[name] = {name, hidden: false, textContent: "", children: [], attrs: {}, dataset: {},
+    className: "", appendChild(c) { this.children.push(c); }, setAttribute(k, v) { this.attrs[k] = v; },
+    replaceChildren() { this.children = []; }, querySelector: (q) => el(q), querySelectorAll: () => [],
+    addEventListener() {}, closest: () => null});
+}
+const handlers = {};
+const buttons = ["24h", "7d", "30d", "90d"].map((p) => ({dataset: {period: p}, attrs: {},
+  setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(e, f) { handlers[p] = f; }}));
+const box = el("box");
+box.dataset.api = "/api/servers/srv/production/logins";
+box.querySelectorAll = (q) => q === "[data-period]" ? buttons : [];
+const document = {currentScript: {previousElementSibling: box}, readyState: "complete",
+                  createElement: (t) => ({...el("x" + Math.random()), tagName: t}), addEventListener() {}};
+const OmniaCharts = {draw() {}, legend() {}};
+const omniaFailText = (resp, data) => resp ? "HTTP " + resp.status : "no network";
+const pending = [];
+function fetch(url, opts) {
+  return new Promise((resolve, reject) => {
+    pending.push({url, resolve, reject});
+    opts.signal.addEventListener("abort", () => { const e = new Error("aborted"); e.name = "AbortError"; reject(e); });
+  });
+}
+const answer = (n) => ({ok: true, status: 200, json: async () => ({read: true, totals: {ok: n, failed: 0, people: 1,
+  addresses: 1}, step: 86400, series: [], since: 0, until: 1, people: [], addresses: [], failing: [], recent: []})});
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+async def test_the_widget_shows_the_period_clicked_last_and_hides_what_a_failure_leaves(workspaces, client):  # noqa: F811
+    """Review, 12/12/2026: a period clicked while another is read shows its own logins, never the other's under its
+    button; a failure hides the tiles and the tables of before and says why."""
+    page = (await client.get("/servers/srv", headers={"Authorization": AUTH})).text
+    start = page.index('data-mon="logins"')
+    script = page[page.index("<script>", start) + len("<script>"):page.index("</script>", start)]
+    run = NODE_DOM + script + r"""
+;(async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  await tick();                       // 7d asked at the start
+  handlers["30d"]();                  // 30d clicked while 7d is read: 7d's reading aborted
+  await tick();
+  pending[1].resolve(answer(30));
+  await tick(); await tick();
+  const shown = el('[data-total="ok"]').textContent;
+  handlers["24h"]();
+  await tick();
+  pending[2].resolve({ok: false, status: 500, json: async () => ({})});
+  await tick(); await tick();
+  console.log(JSON.stringify({urls: pending.map((p) => p.url), shown,
+    tiles: el(".logins-tiles").hidden, body: el(".logins-body").hidden, state: el(".logins-state").textContent}));
+})();
+"""
+    found = json.loads(subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True).stdout)
+    assert [u.rsplit("=", 1)[1] for u in found["urls"]] == ["7d", "30d", "24h"]
+    assert found["shown"] == "30"
+    assert found["tiles"] is True and found["body"] is True and found["state"].endswith("HTTP 500")

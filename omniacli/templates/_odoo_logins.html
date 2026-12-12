@@ -49,7 +49,8 @@
     okLegend: {{ _("Successful") | tojson }}, failedLegend: {{ _("Failed") | tojson }},
     privateNet: {{ _("private network") | tojson }},
   };
-  let period = "7d", loading = false;
+  // the reading asked last: an answer to an older one (a period clicked while it was read) is not shown
+  let period = "7d", asked = 0, reading = null;
   const when = (t) => new Date(t * 1000).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
   const day = (t) => new Date(t * 1000).toLocaleDateString([], {day: "2-digit", month: "2-digit"});
   const hour = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
@@ -115,18 +116,24 @@
     });
   }
   async function load() {
-    if (loading) return;
-    loading = true;
+    const mine = ++asked;
+    if (reading) reading.abort();
+    const ctl = reading = new AbortController();
+    let resp = null, data = null;
     try {
-      const resp = await fetch(box.dataset.api + "?period=" + encodeURIComponent(period));
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || String(resp.status));
+      resp = await fetch(box.dataset.api + "?period=" + encodeURIComponent(period), {signal: ctl.signal});
+      data = await resp.json().catch(() => ({}));
+      if (mine !== asked) return;
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       show(data);
     } catch (err) {
+      if (mine !== asked || err.name === "AbortError") return;
+      // what was shown is another period's or of before: hidden, only the failure said
+      box.querySelector(".logins-tiles").hidden = box.querySelector(".logins-body").hidden = true;
       const state = box.querySelector(".logins-state");
-      state.textContent = T.failedRead + " " + err.message; state.hidden = false;
+      state.textContent = T.failedRead + " " + (resp ? err.message : omniaFailText(null, null)); state.hidden = false;
     } finally {
-      loading = false;
+      if (mine === asked) reading = null;
     }
   }
   for (const button of box.querySelectorAll("[data-period]")) {
