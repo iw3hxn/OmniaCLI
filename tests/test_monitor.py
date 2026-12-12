@@ -120,3 +120,95 @@ async def test_the_pages(client, env):
     del body["monitor"]
     assert (await client.post("/api/options/save", headers=POST, json=body)).status_code == 200
     assert env["settings"].options.monitor_notify == ["ops@acme.it"]
+
+
+async def test_an_instance_that_answers_asked_every_ten_minutes(watched, monkeypatch):
+    """Carlo, 12/12/2026: «portalo meno spesso, ogni 10 minuti». One that answers is asked again after PROBE_EVERY;
+    one that did not answer is asked at each round (a minute), so a fall is still told within minutes; one stopped on
+    purpose waits PROBE_EVERY too."""
+    mon = watched["monitor"]
+    inst = watched["settings"].servers["srv"].test
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(monitor_module.time, "time", lambda: clock["now"])
+    answers = {"ok": True}
+
+    def handler(request):
+        if not answers["ok"]:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200)
+    assert monitor_module.PROBE_EVERY == 600 and monitor_module.EVERY == 60
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert mon.due(inst, clock["now"])  # never asked
+        await mon.check_instance(client, inst)
+        clock["now"] += 540
+        assert not mon.due(inst, clock["now"])
+        clock["now"] += 60
+        assert mon.due(inst, clock["now"])
+        answers["ok"] = False
+        await mon.check_instance(client, inst)
+        clock["now"] += 60
+        assert mon.due(inst, clock["now"])  # no answer: asked again at the next round
+    watched["states"]["srv/test"] = "stopped"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for _ in range(3):
+            await mon.check_instance(client, inst)
+            clock["now"] += 60
+    assert mon.view(inst.key)["state"] == "stopped"
+    assert not mon.due(inst, clock["now"])
+    clock["now"] += 600
+    assert mon.due(inst, clock["now"])
+
+
+async def test_the_round_asks_only_the_instances_due(watched, monkeypatch):
+    mon = watched["monitor"]
+    asked = []
+
+    async def check_instance(client, inst):
+        asked.append(inst.key)
+    monkeypatch.setattr(mon, "check_instance", check_instance)
+    monkeypatch.setattr(mon, "due", lambda inst, now: inst.key == "srv/production")
+    for name in ("check_load", "check_relays", "check_disks", "check_certificates"):
+        async def nothing():
+            return None
+        monkeypatch.setattr(mon, name, nothing)
+    monkeypatch.setattr(mon, "save", lambda: None)
+    await mon.round()
+    assert asked == ["srv/production"]
+
+
+async def test_odoos_health_route_asked_first_the_login_page_when_it_has_none(watched, monkeypatch):
+    """Carlo, 12/12/2026: «non c'è un endpoint che usa odoo per alive?». /web/health (Odoo 15 and later, no session,
+    no database) with db_server_status=1; an Odoo of 14 answers 404 there: its login page, marked, and its health route
+    again only after a day; a 500 of the health route (PostgreSQL not reached) is no answer."""
+    mon = watched["monitor"]
+    inst = watched["settings"].servers["srv"].test
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(monitor_module.time, "time", lambda: clock["now"])
+    asked, answers = [], {"/web/health": 200}
+
+    def handler(request):
+        asked.append(str(request.url).removeprefix("http://127.0.0.1:8069"))
+        return httpx.Response(answers.get(request.url.path, 200))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert (await mon.probe(client, inst))[0] and asked == ["/web/health?db_server_status=1"]
+        answers["/web/health"] = 500
+        assert (await mon.probe(client, inst)) [::2] == (False, "HTTP 500")
+        answers["/web/health"] = 404
+        asked.clear()
+        assert (await mon.probe(client, inst))[0]
+        assert asked == ["/web/health?db_server_status=1", f"/web/login?{monitor_module.PROBE}=1"]
+        asked.clear()
+        clock["now"] += 3600
+        await mon.probe(client, inst)
+        assert asked == [f"/web/login?{monitor_module.PROBE}=1"]
+        asked.clear()
+        clock["now"] += 24 * 3600
+        answers["/web/health"] = 200
+        await mon.probe(client, inst)
+        assert asked == ["/web/health?db_server_status=1"]
+    # the page a template names is asked as it is (OpenERP 6.1: /web/webclient/home)
+    monkeypatch.setattr(monitor_module, "probe_path", lambda inst: "/web/webclient/home")
+    asked.clear()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await mon.probe(client, inst)
+    assert asked == [f"/web/webclient/home?{monitor_module.PROBE}=1"]

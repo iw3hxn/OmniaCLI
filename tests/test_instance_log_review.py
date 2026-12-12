@@ -154,9 +154,8 @@ def test_health_checks_and_the_monitors_own_check_are_no_requests():
     assert (t["rq"], t["rf"], t["tm"], t["w"]) == (1, 0, 1, 0)
     assert set(counter.hours[NOW]) == {"/web/login"}
     assert monitor_module.PROBE == odoolog.PROBE
-    # the page it checks is the template's (OpenERP 6.1: /web/webclient/home), /web/login by default
-    assert "{probe_path(inst)}?{PROBE}=1" in Path(monitor_module.__file__).read_text(encoding="utf-8")
-    assert plugin_api.PROBE_PATH == "/web/login"
+    # the page it checks with no health route is /web/login (test_monitor: the health route first)
+    assert plugin_api.PROBE_PATH == "/web/login" and plugin_api.HEALTH_PATH.split("?")[0] in odoolog.HEALTH
 
 
 async def test_a_read_given_up_ends_its_helper(monkeypatch):

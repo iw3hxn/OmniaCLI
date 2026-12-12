@@ -1,7 +1,9 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Monitoring with notices: every minute each live instance is asked for its
-login page on its own port and the machine's CPU and memory are read from
+"""Monitoring with notices: every PROBE_EVERY (ten minutes) each live
+instance is asked for Odoo's health route on its own port (its login page
+when it has none), every minute while it does not answer; every minute the
+machine's CPU and memory are read from
 the sampler's last minutes; every five minutes the disks of the backups and
 of the workspaces are measured; each day the certificate of each
 workspace's names is read. Who is told: the machine's (Options ›
@@ -43,12 +45,17 @@ import httpx
 from cryptography import x509
 
 from . import notify, ops, relay
-from .plugin_api import probe_path
+from .plugin_api import HEALTH_PATH, PROBE_PATH, probe_path
 from .jobs import JobFailed
 
 _logger = logging.getLogger(__name__)
 FILE = "monitor.json"
 EVERY = 60
+# an instance that answers is asked again after PROBE_EVERY (Carlo, 12/12/2026: «portalo meno spesso, ogni 10
+# minuti»); one that did not answer at each round, so a fall is told within minutes of its first check without answer
+PROBE_EVERY = 600
+# an Odoo with no health route (14 and older answers 404) is asked its login page, its health route again after a day
+HEALTH_AGAIN = 24 * 3600
 DOWN_AFTER = 3
 TIMEOUT = 15
 KEEP = 24 * 60  # checks kept per instance: a day
@@ -295,13 +302,33 @@ class Monitor:
         return [inst for srv in self.settings.servers.values() if srv.active for inst in srv.instances.values()
                 if inst.plugin is not None and inst.plugin.web_port(inst)]
 
+    def due(self, inst, now: float) -> bool:
+        """Whether inst is asked in this round: never asked, PROBE_EVERY past its last check, or its last check
+        without answer and not stopped on purpose (asked again at the next round)."""
+        found = self.instances.get(inst.key) or {}
+        checks = found.get("checks") or []
+        if not checks or now - checks[-1][0] >= PROBE_EVERY - EVERY / 2:
+            return True
+        return bool(found.get("fails")) and found.get("state") != "stopped"
+
     async def probe(self, client: httpx.AsyncClient, inst) -> tuple[bool, int | None, str]:
         """(answered, milliseconds, what went wrong)."""
         port = inst.plugin.web_port(inst)
+        entry = self.instances.setdefault(inst.key, {"state": "unknown", "fails": 0, "checks": []})
+        # the page the instance's template names (OpenERP 6.1: /web/webclient/home), else Odoo's health route, else
+        # (14 and older) the login page, marked so the instance's monitor does not count it among its requests
+        path = probe_path(inst)
+        health = path == PROBE_PATH and time.time() - float(entry.get("no_health") or 0) >= HEALTH_AGAIN
         started = time.monotonic()
         try:
-            # /web/login, or the page the instance's template names (OpenERP 6.1: /web/webclient/home)
-            resp = await client.get(f"http://127.0.0.1:{port}{probe_path(inst)}?{PROBE}=1", timeout=TIMEOUT)
+            resp = await client.get(f"http://127.0.0.1:{port}{HEALTH_PATH if health else f'{path}?{PROBE}=1'}",
+                                    timeout=TIMEOUT)
+            if health and resp.status_code == 404:
+                entry["no_health"] = int(time.time())
+                started = time.monotonic()
+                resp = await client.get(f"http://127.0.0.1:{port}{path}?{PROBE}=1", timeout=TIMEOUT)
+            elif health:
+                entry.pop("no_health", None)
         except httpx.HTTPError as exc:
             return False, None, type(exc).__name__
         ms = int((time.monotonic() - started) * 1000)
@@ -350,7 +377,7 @@ class Monitor:
                 return
             entry.update(state="down", since=stamp)
             await self.tell(inst.server, f"{inst.key} is down",
-                            f"{inst.key} has not answered for {entry['fails']} minutes ({why}); its service says: {state}.\n"
+                            f"{inst.key} has not answered {entry['fails']} checks in a row ({why}); its service says: {state}.\n"
                             f"Its address: {inst.web_url or '?'}",
                             {"event": "instance.down", "level": "critical", "instance": inst.key, "reason": why,
                              "checks": entry["fails"]})
@@ -564,7 +591,8 @@ class Monitor:
 
     async def round(self) -> None:
         async with httpx.AsyncClient(follow_redirects=False) as client:
-            await asyncio.gather(*(self.check_instance(client, inst) for inst in self.targets()),
+            now = time.time()
+            await asyncio.gather(*(self.check_instance(client, inst) for inst in self.targets() if self.due(inst, now)),
                                  return_exceptions=True)
         await self.check_load()
         await self.check_relays()
