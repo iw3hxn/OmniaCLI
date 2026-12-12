@@ -205,6 +205,8 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               "instance_monitor_page": "developer",
               # who logged in to an instance's Odoo and from which address (odoologins.py): its admins
               "instance_logins": "admin",
+              # Odoo Enterprise on or off for an instance: an admin of the machine, as its page's switch
+              "enterprise_switch": "admin",
               **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")},
               # a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the machine's admins only
               **{t: "admin" for t in WORKSPACE_ADMIN_TOOLS},
@@ -222,7 +224,7 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
                "upload_backup", "restore_new_instance", "create_staging", "deploy_back",
-               "restore_into_production", "copy_production_to_test", "switch_test_branch", "add_repository",
+               "restore_into_production", "copy_production_to_test", "switch_test_branch", "add_repository", "enterprise_switch",
                "prepare_handover", "receive_workspace", "switch_workspace", "move_instance", "move_back",
                "central_backup_configure", "central_backup_new_key", "central_backup_confirm_key", "central_backup_run",
                "agent_relay_publish", "agent_relay_remove", "link_relay", "identity_import", "identity_import_delete",
@@ -2203,6 +2205,36 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         return await started_job(ctx, "add_repository", idempotency_key, {"server_name": server_name, **asked},
                                  lambda: api["add_repository"](inst.server, asked, source_of(ctx), token=True),
                                  wait_seconds)
+
+    @server.tool()
+    async def enterprise_switch(server_name: str, on: bool, ctx: Context, confirm: str = "", wait_seconds: int = 0,
+                                idempotency_key: str = "") -> dict:
+        """(admin token of the machine) Odoo Enterprise on or off for an
+        instance made from a template, as its page's switch: on, its
+        version's code first in the addons path of production and test
+        (fetched first when this machine has no copy of it), both
+        restarted; nothing is installed (web_enterprise has its own
+        button). Off is refused while a module of it is installed. It
+        restarts production: confirm=<server name> on a production (not on a
+        staging), never a CI token nor a workspace's. The answer is a job
+        (get_job). Example: enterprise_switch(server_name="acme-main",
+        on=true, confirm="acme-main", wait_seconds=600)."""
+        inst = acting(ctx, "enterprise_switch", server_name, "production", confirm)
+        machine_only(ctx, "enterprise_switch")
+        if ci_of(ctx):
+            raise ToolError(f"production_by_hand: A CI token never switches Odoo Enterprise: it restarts the "
+                            f"production of {server_name}")
+        if api.get("enterprise") is None:
+            raise ToolError("This OmniaCLI switches no Odoo Enterprise through MCP")
+
+        async def run():
+            try:
+                job = await api["enterprise"](inst.server, on, as_principal(ctx), source_of(ctx))
+            except apiguard.ApiError as exc:
+                raise ToolError(f"{exc.code}: {exc.message}") from exc
+            await _wait(job, wait_seconds)
+            return job_dict(ctx, job, tail=30)
+        return await once(ctx, "enterprise_switch", idempotency_key, {"server_name": server_name, "on": on}, run)
 
     # --- a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the pages' Save of the workspaces'
     # form and of a workspace's Tokens (app.workspace_admin_act), an admin token of the machine only

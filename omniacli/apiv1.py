@@ -54,6 +54,8 @@ V1_WORKSPACE_TOOLS = {
     ("POST", "/api/v1/instances/{server}/test/repositories/{repository}/branch"): ("switch_test_branch",),
     # a repository added to an instance, as «Add a repository» (Carlo, 01/12/2026)
     ("POST", "/api/v1/instances/{server}/repositories"): ("add_repository",),
+    # Odoo Enterprise on or off for an instance made from a template, as its page's switch (CAR-1150)
+    ("POST", "/api/v1/instances/{server}/enterprise"): ("enterprise_switch",),
     # where an instance's backups go off site (AD-016 §16.1): the default of the server or a destination it may use
     ("GET", "/api/v1/instances/{server}/{role}/destination"): ("instance_destination",),
     ("POST", "/api/v1/instances/{server}/{role}/destination"): ("set_instance_destination",),
@@ -354,6 +356,12 @@ class AddRepositoryBody(_Model):
     branch: str = Field(description="The branch production follows (and test, without test_branch)")
     test_branch: str = Field("", description="Another branch for test; empty: the same as production's")
     name: str = Field("", description="The repository's folder in the instance; empty: the last part of the address")
+    confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed: required "
+                                                     "on a production (not on a staging)")
+
+
+class EnterpriseBody(_Model):
+    on: bool = Field(description="true: Odoo Enterprise on for the instance; false: off")
     confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed: required "
                                                      "on a production (not on a staging)")
 

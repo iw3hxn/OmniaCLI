@@ -1884,6 +1884,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "monitor": lambda *a, **k: instance_monitor_view(*a, **k),
                                              # the logins of its Odoo (odoologins.py): the pages' code
                                              "logins": lambda *a, **k: odoo_logins_view(*a, **k),
+                                             # Odoo Enterprise on or off for an instance: the page's switch
+                                             "enterprise": lambda *a, **k: enterprise_switch_act(*a, **k),
                                              # a row of its slowest pages and Odoo's profiler: the pages' code
                                              "monitor_page": lambda *a, **k: monitor_page_view(*a, **k),
                                              "profiling": lambda *a, **k: profiling_act(*a, **k),
@@ -7130,38 +7132,38 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         "Odoo would not start without their code. Uninstall them in Odoo (Apps), then switch it off")
         return None
 
-    @app.post("/api/servers/{server}/enterprise", dependencies=[Depends(admin)])
-    async def enterprise_switch(request: Request, server: str, payload: dict = Body(...),
-                                me: Principal = Depends(current_user)):
-        """Odoo Enterprise on or off for an instance made from a template: a
-        job, which fetches its version first when this machine has no copy of
-        it, writes the instance's files (root's helper) and restarts its Odoo.
-        No module is installed: web_enterprise is installed by its own button."""
+    async def enterprise_switch_act(server: str, on: bool, me: Principal, source: str):
+        """Odoo Enterprise on or off for an instance made from a template, the page's switch, the REST API's and
+        MCP's enterprise_switch (Carlo, 12/12/2026, after CAR-1150: «Charles deve essere autonomo»): a job, which
+        fetches its version first when this machine has no copy of it, writes the instance's files (root's helper)
+        and restarts its Odoo. No module is installed: web_enterprise is installed by its own button. The job;
+        ApiError: why not. Who may: an admin of the machine (enterprise_admin); a production's confirm is the
+        caller's."""
         if not enterprise_admin(me):
-            return refuse("An admin of the machine switches Odoo Enterprise", status.HTTP_403_FORBIDDEN)
+            raise ApiError(403, "forbidden", "An admin of the machine switches Odoo Enterprise")
         srv = settings.servers.get(server)
         if srv is None:
-            return refuse(f"No server {server}", status.HTTP_404_NOT_FOUND)
+            raise ApiError(404, "not_found", f"No server {server}")
         made = workspace_of(server)
         if made is None:
-            return refuse(f"{server} was not made from a template: its code is not OmniaCLI's, and neither is its "
-                          "addons_path. Odoo Enterprise is added there by hand")
+            raise ApiError(400, "refused", f"{server} was not made from a template: its code is not OmniaCLI's, and "
+                                           "neither is its addons_path. Odoo Enterprise is added there by hand")
         ws, instance = made
         inst = srv.production or srv.test
         meta = instance_meta(inst)
         series = enterprise.series_of_template(str(meta.get("template") or ""))
         if series is None:
-            return refuse(f"Its template {meta.get('template') or '?'} names no version of Odoo")
-        on = payload.get("on") is True
+            raise ApiError(400, "refused", f"Its template {meta.get('template') or '?'} names no version of Odoo")
         now = enterprise.of_meta(meta)
         if on == bool(now):
-            return refuse(f"Odoo Enterprise is on for {server} already" if on else f"Odoo Enterprise is off for {server} already")
+            raise ApiError(400, "refused", f"Odoo Enterprise is on for {server} already" if on
+                           else f"Odoo Enterprise is off for {server} already")
         if on and enterprise.state(series) is None and enterprise_source()[0] is None:
-            return refuse("Say first where its code comes from: Settings › Odoo Enterprise")
+            raise ApiError(400, "refused", "Say first where its code comes from: Settings › Odoo Enterprise")
         if not on:
             why = await enterprise_refusal(srv, series)
             if why:
-                return refuse(why, status.HTTP_409_CONFLICT)
+                raise ApiError(409, "conflict", why)
         roles = [r for r in ROLES if getattr(srv, r) is not None]
 
         async def action(job):
@@ -7186,8 +7188,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.result = {"server": server, "enterprise": on, "series": series}
 
         job = jobs.submit(f"Switch Odoo Enterprise on for {server}" if on else f"Switch Odoo Enterprise off for {server}",
-                          [*(f"{server}/{r}" for r in roles), f"{ENTERPRISE_KEY}/{series}"], f"manual: {me}", action,
+                          [*(f"{server}/{r}" for r in roles), f"{ENTERPRISE_KEY}/{series}"], source, action,
                           workspace=ws.name)
+        return job
+
+
+    @app.post("/api/servers/{server}/enterprise", dependencies=[Depends(admin)])
+    async def enterprise_switch(request: Request, server: str, payload: dict = Body(...),
+                                me: Principal = Depends(current_user)):
+        """Odoo Enterprise on or off for an instance made from a template (enterprise_switch_act)."""
+        try:
+            job = await enterprise_switch_act(server, payload.get("on") is True, me, f"manual: {me}")
+        except ApiError as exc:
+            return refuse(exc.message, exc.status)
         return {"job": job.id}
 
     @app.post("/api/servers/{server}/{role}/enterprise/install", dependencies=[Depends(admin)])
@@ -36417,6 +36430,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                  f"repository»; this one is {me.role}")
             asked = {"url": body.url, "branch": body.branch, "test_branch": body.test_branch, "name": body.name}
             return api_started(request, lambda: add_repository(server, asked, f"api: {me}", token=True))
+        return await api_once(request, me, idempotency_key, run)
+
+    @api_router.post(P + "/instances/{server}/enterprise", status_code=202, response_model=apiv1.Accepted,
+                     summary="Switch Odoo Enterprise on or off for an instance",
+                     description="The switch «Odoo Enterprise» of an instance made from a template: on, its version's "
+                                 "code first in the addons path of production and test (fetched first when this "
+                                 "machine has no copy of it), both restarted; nothing installed (web_enterprise has "
+                                 "its own button). Off is refused while a module of it is installed. A job. An admin "
+                                 "token of the machine, never a workspace's nor a CI token; on a production confirm = "
+                                 "the server's name.")
+    async def api_enterprise_switch(request: Request, body: apiv1.EnterpriseBody,
+                                    server: str = PathParam(description="The server's name"),
+                                    idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                    me: Principal = Depends(api_token)):
+        inst = api_instance(me, server, "production")
+
+        async def run():
+            if settings.token_ci(me.name) or me.ci:
+                raise ApiError(403, "production_by_hand", f"A CI token never switches Odoo Enterprise: it restarts "
+                                                          f"the production of {server}")
+            if not enterprise_admin(me):
+                raise ApiError(403, "forbidden", "Switching Odoo Enterprise needs an admin token of the machine; "
+                                                 f"this one is {me.role}{' of a workspace' if me.workspaces else ''}")
+            api_production(me, inst, "Switching Odoo Enterprise", body.confirm)
+            job = await enterprise_switch_act(server, body.on, me, f"api: {me}")
+            return api_accepted(request, job)
         return await api_once(request, me, idempotency_key, run)
 
     # --- the handover of a workspace and the move of an instance (AD-008 §9 step 10, UX-014 A13 and B6): the
