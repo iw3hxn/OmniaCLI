@@ -6274,6 +6274,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             instance_history.renamed(old, new)
         except (OSError, ValueError) as exc:
             _logger.warning("The monitor's history of %s did not follow it to %s: %s", old, new, exc)
+        try:
+            odoo_logins.renamed(old, new)
+        except (OSError, ValueError) as exc:
+            _logger.warning("The logins to Odoo of %s did not follow it to %s: %s", old, new, exc)
         moved = {}
         for key in [k for k in monitor.instances if k.partition("/")[0] in (old, new)]:
             entry = monitor.instances.pop(key)
@@ -6327,10 +6331,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except (OSError, ValueError) as exc:
             _logger.warning("The monitor of %s does not know where its log starts here: %s", key, exc)
 
+    async def logins_left(job, key: str) -> None:
+        """The logins to Odoo of key gone from here with its instance: they do not travel, and a login and an address
+        are a person's, never kept on a machine the instance left (review, 12/12/2026)."""
+        try:
+            async with instance_log.lock(key):
+                await asyncio.to_thread(odoo_logins.drop, key)
+        except (OSError, ValueError) as exc:
+            job.warn(f"Its logins to Odoo kept here were not deleted ({exc})")
+
     async def monitor_left(job, key: str) -> None:
-        """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5)."""
+        """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5); its logins to
+        Odoo go too."""
         async with instance_log.lock(key):
             await asyncio.to_thread(instance_history.drop, key)
+        await logins_left(job, key)
         job.log("Its monitor's history went with it: none is kept here")
 
     async def offsite_renamed(old: str | None, new: str | None) -> None:
@@ -30119,6 +30134,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 elif history:
                     job.warn(f"Its monitor's history did not arrive on {link.name}: it stays here, and goes with it "
                              "when it comes back")
+                if not (history and synced.get("monitor")):
+                    await logins_left(job, inst.key)
                 if given["schedules"]:
                     job.log(f"Its schedules run there now: {', '.join(sorted(given['schedules']))}"
                             + (f" (to {', '.join(sorted(given['destinations']))})" if given["destinations"] else ""))

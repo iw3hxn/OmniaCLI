@@ -14,7 +14,7 @@ from omniacli import audit, instancelog, odoolog, odoologins
 from omniacli.instancemonitor import InstanceHistory
 
 from .test_api_handover_move import tokens
-from .test_app import AUTH, client  # noqa: F401 - the client fixture
+from .test_app import AUTH, POST, client, wait_job  # noqa: F401 - the client fixture
 from .test_instance_log import NOW, _Inst, _write, access, record
 from .test_mcp import HEADERS, call
 from .test_workspaces import post_as, workspaces  # noqa: F401 - the workspaces fixture
@@ -172,3 +172,37 @@ async def test_the_rest_api_and_mcp_answer_as_the_route(workspaces, client):  # 
     assert "needs an MCP token with role admin" in refused["error"]
     # read by a token: in the access log as a sensitive read
     assert "/api/v1/instances/{server}/{role}/logins" in audit.SENSITIVE_READS
+
+
+def test_the_logins_follow_their_server_and_go_with_it(tmp_path):
+    """Review, 12/12/2026: renamed they move, deleted they go, a server made with a name of before shows none of the
+    logins of the one before; an instance that left the machine leaves none here."""
+    archive = odoologins.LoginArchive(tmp_path / "logins")
+    now = int(time.time())
+    event = [{"t": now - 60, "ok": True, "login": "mario", "ip": "198.51.100.7"}]
+    archive.add("acme/production", event, now=now)
+    archive.add("beta/production", event, now=now)
+    archive.renamed("acme", "acme2")
+    assert archive.events("acme/production", 0) == [] and len(archive.events("acme2/production", 0)) == 1
+    archive.renamed(None, "beta")  # a server made with the name of one of before
+    assert archive.events("beta/production", 0) == []
+    archive.renamed("acme2", None)
+    assert not (tmp_path / "logins" / "acme2").exists()
+    archive.add("gone/production", event, now=now)
+    archive.add("gone/test", event, now=now)
+    archive.drop("gone/production")
+    assert archive.events("gone/production", 0) == [] and len(archive.events("gone/test", 0)) == 1
+    archive.drop("gone/test")
+    assert not (tmp_path / "logins" / "gone").exists()
+
+
+async def test_a_deleted_server_takes_its_logins_with_it(client):  # noqa: F811
+    archive = client.app.state.instance_log.logins
+    now = int(time.time())
+    archive.add("srv/production", [{"t": now - 60, "ok": True, "login": "mario", "ip": "198.51.100.7"}], now=now)
+    resp = await client.post("/api/servers/delete", headers=POST, json={"name": "srv"})
+    assert resp.status_code == 200, resp.text
+    if resp.json().get("job"):
+        job = await wait_job(client, resp.json()["job"])
+        assert job["status"] == "success", job["lines"]
+    assert not (archive.root / "srv").exists()

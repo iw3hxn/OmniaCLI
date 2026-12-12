@@ -39,6 +39,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -122,6 +123,29 @@ class LoginArchive:
         for path in folder.iterdir():
             if _DAY.fullmatch(path.name) and path.name[:10] < oldest:
                 path.unlink(missing_ok=True)
+
+    def renamed(self, old: str | None, new: str | None) -> None:
+        """The logins follow their server (review, 12/12/2026: a login and an address are a person's): renamed
+        old → new they move, deleted (new None) they go; a server made with a name (old None) never shows the
+        logins of one of before with that name."""
+        for name in (new, old):
+            if name is not None and (not _SEGMENT.fullmatch(name) or name in (".", "..")):
+                raise ValueError(f"not a server: {name!r}")
+        if new is not None:
+            shutil.rmtree(self.root / new, ignore_errors=True)
+        if old is not None and new is not None and (self.root / old).is_dir():
+            os.replace(self.root / old, self.root / new)
+        elif old is not None:
+            shutil.rmtree(self.root / old, ignore_errors=True)
+
+    def drop(self, key: str) -> None:
+        """The logins of key gone from this machine: its instance went to another, they do not travel."""
+        folder = self.folder(key)
+        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            folder.parent.rmdir()  # its server's folder, when no other role of it has logins
+        except OSError:
+            pass
 
     def events(self, key: str, since: float, until: float | None = None) -> list[dict]:
         """The events of key from since (to until), oldest first."""

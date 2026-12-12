@@ -219,6 +219,9 @@ async def test_the_host_merges_what_its_home_gives_and_gives_it_back_to_its_home
         resp = await c.post("/api/placements/acme/odoo/sync", headers=FAR, json={"monitor": {"format": 1, "gz": "?"}})
         done = await wait_job(c, resp.json()["job"], FAR)
         assert done["status"] == "success" and done["result"]["monitor"] is False
+        # its logins to Odoo kept here (odoologins.py) do not stay either: a login and an address are a person's
+        logins = two.far.state.instance_log.logins
+        logins.add(KEY, [{"t": int(time.time()) - 60, "ok": True, "login": "mario", "ip": "198.51.100.7"}])
         # leave with the history taken by the home: none stays here
         placement.Hosted(two.far_settings.jobs_dir.parent).put("acme", {"home": "inaria", "instances": {
             "odoo": {"state": "returning"}}})
@@ -226,6 +229,7 @@ async def test_the_host_merges_what_its_home_gives_and_gives_it_back_to_its_home
         done = await wait_job(c, resp.json()["job"], FAR)
         assert done["status"] == "success", done
         assert not far.folder(KEY).exists()
+        assert logins.events(KEY, 0) == [] and not logins.folder(KEY).exists()
 
 
 async def test_the_stopped_copy_of_an_instance_that_left_is_not_measured(two, acme, env):
