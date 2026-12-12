@@ -189,11 +189,13 @@ class Monitor:
         # a check taken while it was stopped on purpose (STOPPED) is neither an answer nor a fall
         day = [c for c in checks if c[0] >= time.time() - 86400 and c[1] is not STOPPED]
         up = [c for c in day if c[1]]
+        # the last check, a sample or one asked while it did not answer
+        last = found.get("last") or (checks[-1] if checks else None)
         return {"state": found.get("state", "unknown"), "since": found.get("since"),
                 "uptime_24h": round(100.0 * len(up) / len(day), 2) if day else None,
-                "last_ms": checks[-1][2] if checks else None,
-                "last_check": datetime.datetime.fromtimestamp(checks[-1][0]).isoformat(timespec="seconds")
-                if checks else None, "checks_24h": len(day),
+                "last_ms": last[2] if last else None,
+                "last_check": datetime.datetime.fromtimestamp(last[0]).isoformat(timespec="seconds")
+                if last else None, "checks_24h": len(day),
                 "restarted": found.get("restarted"), "restart_job": found.get("restart_job")}
 
     def problems(self) -> dict:
@@ -302,14 +304,22 @@ class Monitor:
         return [inst for srv in self.settings.servers.values() if srv.active for inst in srv.instances.values()
                 if inst.plugin is not None and inst.plugin.web_port(inst)]
 
+    @staticmethod
+    def sampled(entry: dict, now: float) -> bool:
+        """Whether a check taken now is one of the instance's samples, one each PROBE_EVERY: the uptime and the
+        tile «Answers» count samples only, so the checks asked every minute while it does not answer do not weigh
+        ten times the answers (review, 12/12/2026); they move its state and its fails, never its counts."""
+        checks = entry.get("checks") or []
+        return not checks or now - checks[-1][0] >= PROBE_EVERY - EVERY / 2
+
     def due(self, inst, now: float) -> bool:
-        """Whether inst is asked in this round: never asked, PROBE_EVERY past its last check, or its last check
-        without answer and not stopped on purpose (asked again at the next round)."""
+        """Whether inst is asked in this round: a sample is due, or its last check had no answer and it is not
+        stopped on purpose, or it is down (an automatic restart sets its fails to 0: whether it answers again is
+        asked at the next round)."""
         found = self.instances.get(inst.key) or {}
-        checks = found.get("checks") or []
-        if not checks or now - checks[-1][0] >= PROBE_EVERY - EVERY / 2:
+        if self.sampled(found, now):
             return True
-        return bool(found.get("fails")) and found.get("state") != "stopped"
+        return found.get("state") == "down" or (bool(found.get("fails")) and found.get("state") != "stopped")
 
     async def probe(self, client: httpx.AsyncClient, inst) -> tuple[bool, int | None, str]:
         """(answered, milliseconds, what went wrong)."""
@@ -325,10 +335,14 @@ class Monitor:
                                     timeout=TIMEOUT)
             if health and resp.status_code == 404:
                 entry["no_health"] = int(time.time())
-                started = time.monotonic()
-                resp = await client.get(f"http://127.0.0.1:{port}{path}?{PROBE}=1", timeout=TIMEOUT)
             elif health:
                 entry.pop("no_health", None)
+            if health and (resp.status_code == 404 or resp.status_code >= 500):
+                # no health route (14 and older); or a 500 of db_server_status, which opens the database postgres:
+                # a role let into its own database only is refused there while its Odoo serves (review, 12/12/2026),
+                # so the login page, which opens the instance's database, says whether it answers
+                started = time.monotonic()
+                resp = await client.get(f"http://127.0.0.1:{port}{path}?{PROBE}=1", timeout=TIMEOUT)
         except httpx.HTTPError as exc:
             return False, None, type(exc).__name__
         ms = int((time.monotonic() - started) * 1000)
@@ -337,10 +351,14 @@ class Monitor:
     async def check_instance(self, client: httpx.AsyncClient, inst) -> None:
         if self.jobs.is_busy(inst.key):
             return  # a restart, an update, a restore: not a fall
-        ok, ms, why = await self.probe(client, inst)
         entry = self.instances.setdefault(inst.key, {"state": "unknown", "fails": 0, "checks": []})
+        sample = self.sampled(entry, time.time())
+        ok, ms, why = await self.probe(client, inst)
         now = time.time()
-        entry["checks"] = (entry.get("checks") or [])[-(KEEP - 1):] + [[int(now), ok, ms]]
+        check = [int(now), ok, ms]
+        entry["last"] = check
+        if sample:
+            entry["checks"] = (entry.get("checks") or [])[-(KEEP - 1):] + [check]
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
         if ok:
             entry["fails"] = 0
@@ -355,14 +373,14 @@ class Monitor:
             return
         entry["fails"] = entry.get("fails", 0) + 1
         if entry.get("state") == "stopped":
-            entry["checks"][-1][1] = STOPPED
+            check[1] = STOPPED
             return
         if entry.get("state") == "down":
             # down, then stopped on purpose (or found stopped after OmniaCLI was away): stopped from now, not
             # a fall that lasts
             if await self.run_state(inst) == "stopped":
                 entry.update(state="stopped", since=stamp)
-                entry["checks"][-1][1] = STOPPED
+                check[1] = STOPPED
                 return
         else:
             if entry["fails"] < DOWN_AFTER:
@@ -371,9 +389,11 @@ class Monitor:
             if state == "stopped":
                 # the checks of this run without an answer were of an instance stopped on purpose
                 entry.update(state="stopped", since=stamp)
-                for check in entry["checks"][-entry["fails"]:]:
-                    if not check[1]:
-                        check[1] = STOPPED
+                check[1] = STOPPED
+                for kept in reversed(entry["checks"]):
+                    if kept[1]:
+                        break  # the samples since its last answer
+                    kept[1] = STOPPED
                 return
             entry.update(state="down", since=stamp)
             await self.tell(inst.server, f"{inst.key} is down",

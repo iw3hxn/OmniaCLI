@@ -4,6 +4,9 @@
 service runs, told when it goes and when it comes back; one stopped on
 purpose is not down; a full disk told once a day; who is told."""
 
+import datetime
+import time
+
 import httpx
 import pytest
 
@@ -39,10 +42,17 @@ def watched(env, tmp_path, monkeypatch):
     return {"monitor": mon, "states": states, "told": told, "settings": settings}
 
 
-async def test_down_and_up_again(watched):
+async def test_down_and_up_again(watched, monkeypatch):
     mon, told = watched["monitor"], watched["told"]
     inst = watched["settings"].servers["srv"].test
     answers = {"ok": True}
+    # a sample each check: 10 minutes apart, within the day
+    clock = {"now": time.time() - 3 * 3600}
+
+    def tick():
+        clock["now"] += 600
+        return clock["now"]
+    monkeypatch.setattr(monitor_module.time, "time", tick)
 
     def handler(request):
         if not answers["ok"]:
@@ -191,8 +201,14 @@ async def test_odoos_health_route_asked_first_the_login_page_when_it_has_none(wa
         return httpx.Response(answers.get(request.url.path, 200))
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         assert (await mon.probe(client, inst))[0] and asked == ["/web/health?db_server_status=1"]
+        # a 500 of db_server_status (the database postgres refused to the instance's role): the login page decides
         answers["/web/health"] = 500
-        assert (await mon.probe(client, inst)) [::2] == (False, "HTTP 500")
+        asked.clear()
+        assert (await mon.probe(client, inst))[0]
+        assert asked == ["/web/health?db_server_status=1", f"/web/login?{monitor_module.PROBE}=1"]
+        answers["/web/login"] = 500
+        assert (await mon.probe(client, inst))[::2] == (False, "HTTP 500")
+        answers.pop("/web/login")
         answers["/web/health"] = 404
         asked.clear()
         assert (await mon.probe(client, inst))[0]
@@ -212,3 +228,40 @@ async def test_odoos_health_route_asked_first_the_login_page_when_it_has_none(wa
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         await mon.probe(client, inst)
     assert asked == [f"/web/webclient/home?{monitor_module.PROBE}=1"]
+
+
+
+async def test_the_checks_asked_while_it_does_not_answer_are_no_samples(watched, monkeypatch):
+    """Review, 12/12/2026: the uptime and the tile «Answers» count one sample each PROBE_EVERY; the checks asked every
+    minute while it does not answer move its state, never its counts. Down, then restarted (fails 0): asked again at
+    the next round, not 10 minutes later."""
+    mon, told = watched["monitor"], watched["told"]
+    inst = watched["settings"].servers["srv"].test
+    clock = {"now": time.time() - 6 * 3600}
+    monkeypatch.setattr(monitor_module.time, "time", lambda: clock["now"])
+    answers = {"ok": True}
+
+    def handler(request):
+        if not answers["ok"]:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for _ in range(5):  # 5 samples answered, 10 minutes apart
+            await mon.check_instance(client, inst)
+            clock["now"] += 600
+        answers["ok"] = False
+        for _ in range(4):  # a sample, then 3 checks a minute apart: down
+            await mon.check_instance(client, inst)
+            clock["now"] += 60
+        assert mon.view(inst.key)["state"] == "down" and told[-1][1].endswith("srv/test is down")
+        view = mon.view(inst.key)
+        assert view["checks_24h"] == 6 and view["uptime_24h"] == pytest.approx(100 * 5 / 6, abs=0.01)
+        # the last check is said, a sample or not
+        assert view["last_check"] == datetime.datetime.fromtimestamp(int(clock["now"] - 60)).isoformat()
+        # an automatic restart sets fails to 0: still down, so asked at the next round
+        mon.instances[inst.key]["fails"] = 0
+        assert mon.due(inst, clock["now"])
+        answers["ok"] = True
+        await mon.check_instance(client, inst)
+        assert mon.view(inst.key)["state"] == "up" and told[-1][1].endswith("srv/test is up again")
+        assert mon.view(inst.key)["checks_24h"] == 6
