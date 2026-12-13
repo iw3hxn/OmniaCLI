@@ -282,7 +282,7 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
 <div class="tab-panel stack ws-services" data-panel="services" hidden>
 <section class="panel" id="ws-notify">
   <div class="section-head"><h2>{{ _("Notices") }}</h2>
-    <button type="button" class="small" id="notify-edit" title="{{ _('Whom to tell (e-mail addresses or webhook addresses) when an instance of the workspace does not answer and when it comes back: the monitor asks for its login page every minute.') }}">{{ _("Edit…") if ws.notify else _("Add…") }}</button></div>
+    <button type="button" class="small" id="notify-edit" title="{{ _('Whom to tell (e-mail addresses or webhook addresses) when an instance of the workspace does not answer and when it comes back: the monitor asks it every 10 minutes, every minute while it does not answer.') }}">{{ _("Edit…") if ws.notify else _("Add…") }}</button></div>
   {# a webhook address may hold a secret: only its server here, the whole in the dialog #}
   {% set told = [] %}
   {% for n in ws.notify %}{% if told.append(((n.split("/")[:3] | join("/")) ~ "/…") if "://" in n else n) %}{% endif %}{% endfor %}

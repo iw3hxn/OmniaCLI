@@ -713,8 +713,13 @@ def instance_off(instance: Instance) -> dict[str, str]:
     return {str(k): str(v) for k, v in off.items()} if isinstance(off, dict) else {}
 
 
-# the path the monitor probes on an Odoo (a page every Odoo of 12 and later serves, without a session)
+# the page the monitor asks of an Odoo that has no health route (14 and older: a page every Odoo of 12 and later
+# serves, without a session)
 PROBE_PATH = "/web/login"
+# Odoo's own health route (15 and later, auth none, no session, no database): the monitor asks it first (Carlo,
+# 12/12/2026: «non c'è un endpoint che usa odoo per alive?»); db_server_status=1 (16 and later) also opens a connection
+# to PostgreSQL and answers 500 when it cannot, Odoo 15 takes no argument and logs «called ignoring args»
+HEALTH_PATH = "/web/health?db_server_status=1"
 
 
 def probe_path(instance: Instance) -> str:

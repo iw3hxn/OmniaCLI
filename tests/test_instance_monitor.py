@@ -390,7 +390,8 @@ async def test_an_instance_stopped_on_purpose_is_not_a_fall(env, tmp_path, monke
         for _ in range(5):
             await mon.check_instance(client, inst)
         checks = mon.instances[inst.key]["checks"]
-        assert mon.view(inst.key)["state"] == "stopped" and [c[1] for c in checks] == [None] * 5
+        # one sample (the checks of the same minutes are no samples: monitor.PROBE_EVERY), said stopped
+        assert mon.view(inst.key)["state"] == "stopped" and [c[1] for c in checks] == [None]
         assert mon.view(inst.key)["uptime_24h"] is None and mon.view(inst.key)["checks_24h"] == 0
         # down for real (its service runs), then stopped: from then on not a fall
         mon.instances[inst.key] = {"state": "down", "since": "x", "fails": 9, "checks": []}
@@ -399,7 +400,8 @@ async def test_an_instance_stopped_on_purpose_is_not_a_fall(env, tmp_path, monke
         states[inst.key] = "stopped"
         await mon.check_instance(client, inst)
     entry = mon.instances[inst.key]
-    assert entry["state"] == "stopped" and [c[1] for c in entry["checks"]] == [False, None]
+    # the sample while it was down stays a fall; the check after, stopped, is no sample
+    assert entry["state"] == "stopped" and [c[1] for c in entry["checks"]] == [False] and entry["last"][1] is None
 
 
 def test_the_checks_of_a_stopped_instance_count_nowhere(tmp_path):

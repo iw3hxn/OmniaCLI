@@ -102,15 +102,19 @@ def test_the_bases_kept_and_the_old_segments(tmp_path, monkeypatch):
     old.write_bytes(b"w")
     os.utime(old, (time.time() - 30 * 86400,) * 2)
     bases = src / "data" / "wal" / "base"
-    for day in range(1, 10):
-        folder = bases / f"202611{day:02d}T030000"
+    # the bases named 19 to 11 days ago, as the base job names them: fixed names of November 2026 made the segment of
+    # 30 days ago newer than the oldest kept base from 10/12/2026 on
+    today = datetime.date.today()
+    names = [(today - datetime.timedelta(days=20 - day)).strftime("%Y%m%dT030000") for day in range(1, 10)]
+    for day, name in enumerate(names, 1):
+        folder = bases / name
         folder.mkdir()
         (folder / "base.tar.gz").write_bytes(b"x")
         os.utime(folder, (time.time() - (20 - day) * 86400,) * 2)
     pitrhelper.base(src)
     kept = sorted(p.name for p in bases.iterdir())
     # the window of 7 days: the bases in it (the two of today) and the newest one before it, from 7 days back
-    assert len(kept) == 3 and kept[0] == "20261109T030000"
+    assert len(kept) == 3 and kept[0] == names[-1]
     assert not old.exists()
 
 

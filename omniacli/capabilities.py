@@ -250,6 +250,9 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/git-key"),
         # «Add a repository» by a token (MCP's add_repository)
         ("POST", "/api/v1/instances/{server}/repositories"),
+        # Odoo Enterprise on or off by a token (MCP's enterprise_switch): an admin token of the machine only, refused
+        # in the route to a workspace's
+        ("POST", "/api/v1/instances/{server}/enterprise"),
         ("GET", "/api/servers/{server}/modules"), ("GET", "/api/servers/{server}/modules/catalog"),
         ("GET", "/api/servers/{server}/modules/plan"), ("GET", "/api/servers/{server}/{role}/modules"),
         ("POST", "/api/servers/{server}/{role}/modules/install"), ("POST", "/api/servers/{server}/modules/upload"),
@@ -287,13 +290,15 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/roles/save"), ("POST", "/api/workspaces/{workspace}/roles/delete"),
         ("POST", "/api/workspaces/{workspace}/tokens/save"), ("POST", "/api/workspaces/{workspace}/tokens/delete"),
         ("POST", "/api/workspaces/{workspace}/sso/save"), ("POST", "/api/workspaces/{workspace}/sso/delete"),
-        ("GET", "/workspaces/{workspace}/audit"), ("GET", "/api/workspaces/{workspace}/audit/export"))},
+        ("GET", "/workspaces/{workspace}/audit"), ("GET", "/api/workspaces/{workspace}/audit/export"),
+        # who logged in to an instance's Odoo and from which address (odoologins.py), as the workspace's audit
+        ("GET", "/api/servers/{server}/{role}/logins"), ("GET", "/api/v1/instances/{server}/{role}/logins"))},
     **{(m, p): PLUGIN_ACTION for m, p in (
         ("POST", "/servers/{server}/{role}/x/{plugin}/{action}"), ("POST", "/servers/{server}/x/{plugin}/{action}"))},
 }
 
 # the MCP tools (mcp_server.py) and the capability each needs; run_action's is its action's
-TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page": "logs",
+TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page": "logs", "instance_logins": "people",
          "restart_instance": "run", "start_instance": "run", "stop_instance": "run", "stop_job": "run",
          "update_test": "code", "update_production": "code", "list_deploys": "code", "deploy_back": "code",
          "backup_test": "backup", "backup": "backup", "verify_backup": "backup", "full_archive": "backup",
@@ -305,7 +310,7 @@ TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page":
          # REST API; the server page's button is an admin's, RESTORING_ACTIONS); a branch of test: its code
          "copy_production_to_test": "stagings", "switch_test_branch": "code",
          # «Add a repository»: the dialog's capability
-         "add_repository": "modules",
+         "add_repository": "modules", "enterprise_switch": "modules",
          # an instance from a template and a neutralized copy deleted (Carlo, 07/12/2026): the page's New instance,
          # and its Remove of a copy (recorded in stagings.json, deleted with Make and delete stagings)
          "create_instance": "instances", "delete_instance": "stagings"}

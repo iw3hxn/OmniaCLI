@@ -1,7 +1,9 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Monitoring with notices: every minute each live instance is asked for its
-login page on its own port and the machine's CPU and memory are read from
+"""Monitoring with notices: every PROBE_EVERY (ten minutes) each live
+instance is asked for Odoo's health route on its own port (its login page
+when it has none), every minute while it does not answer; every minute the
+machine's CPU and memory are read from
 the sampler's last minutes; every five minutes the disks of the backups and
 of the workspaces are measured; each day the certificate of each
 workspace's names is read. Who is told: the machine's (Options ›
@@ -43,12 +45,17 @@ import httpx
 from cryptography import x509
 
 from . import notify, ops, relay
-from .plugin_api import probe_path
+from .plugin_api import HEALTH_PATH, PROBE_PATH, probe_path
 from .jobs import JobFailed
 
 _logger = logging.getLogger(__name__)
 FILE = "monitor.json"
 EVERY = 60
+# an instance that answers is asked again after PROBE_EVERY (Carlo, 12/12/2026: «portalo meno spesso, ogni 10
+# minuti»); one that did not answer at each round, so a fall is told within minutes of its first check without answer
+PROBE_EVERY = 600
+# an Odoo with no health route (14 and older answers 404) is asked its login page, its health route again after a day
+HEALTH_AGAIN = 24 * 3600
 DOWN_AFTER = 3
 TIMEOUT = 15
 KEEP = 24 * 60  # checks kept per instance: a day
@@ -182,11 +189,13 @@ class Monitor:
         # a check taken while it was stopped on purpose (STOPPED) is neither an answer nor a fall
         day = [c for c in checks if c[0] >= time.time() - 86400 and c[1] is not STOPPED]
         up = [c for c in day if c[1]]
+        # the last check, a sample or one asked while it did not answer
+        last = found.get("last") or (checks[-1] if checks else None)
         return {"state": found.get("state", "unknown"), "since": found.get("since"),
                 "uptime_24h": round(100.0 * len(up) / len(day), 2) if day else None,
-                "last_ms": checks[-1][2] if checks else None,
-                "last_check": datetime.datetime.fromtimestamp(checks[-1][0]).isoformat(timespec="seconds")
-                if checks else None, "checks_24h": len(day),
+                "last_ms": last[2] if last else None,
+                "last_check": datetime.datetime.fromtimestamp(last[0]).isoformat(timespec="seconds")
+                if last else None, "checks_24h": len(day),
                 "restarted": found.get("restarted"), "restart_job": found.get("restart_job")}
 
     def problems(self) -> dict:
@@ -295,13 +304,45 @@ class Monitor:
         return [inst for srv in self.settings.servers.values() if srv.active for inst in srv.instances.values()
                 if inst.plugin is not None and inst.plugin.web_port(inst)]
 
+    @staticmethod
+    def sampled(entry: dict, now: float) -> bool:
+        """Whether a check taken now is one of the instance's samples, one each PROBE_EVERY: the uptime and the
+        tile «Answers» count samples only, so the checks asked every minute while it does not answer do not weigh
+        ten times the answers (review, 12/12/2026); they move its state and its fails, never its counts."""
+        checks = entry.get("checks") or []
+        return not checks or now - checks[-1][0] >= PROBE_EVERY - EVERY / 2
+
+    def due(self, inst, now: float) -> bool:
+        """Whether inst is asked in this round: a sample is due, or its last check had no answer and it is not
+        stopped on purpose, or it is down (an automatic restart sets its fails to 0: whether it answers again is
+        asked at the next round)."""
+        found = self.instances.get(inst.key) or {}
+        if self.sampled(found, now):
+            return True
+        return found.get("state") == "down" or (bool(found.get("fails")) and found.get("state") != "stopped")
+
     async def probe(self, client: httpx.AsyncClient, inst) -> tuple[bool, int | None, str]:
         """(answered, milliseconds, what went wrong)."""
         port = inst.plugin.web_port(inst)
+        entry = self.instances.setdefault(inst.key, {"state": "unknown", "fails": 0, "checks": []})
+        # the page the instance's template names (OpenERP 6.1: /web/webclient/home), else Odoo's health route, else
+        # (14 and older) the login page, marked so the instance's monitor does not count it among its requests
+        path = probe_path(inst)
+        health = path == PROBE_PATH and time.time() - float(entry.get("no_health") or 0) >= HEALTH_AGAIN
         started = time.monotonic()
         try:
-            # /web/login, or the page the instance's template names (OpenERP 6.1: /web/webclient/home)
-            resp = await client.get(f"http://127.0.0.1:{port}{probe_path(inst)}?{PROBE}=1", timeout=TIMEOUT)
+            resp = await client.get(f"http://127.0.0.1:{port}{HEALTH_PATH if health else f'{path}?{PROBE}=1'}",
+                                    timeout=TIMEOUT)
+            if health and resp.status_code == 404:
+                entry["no_health"] = int(time.time())
+            elif health:
+                entry.pop("no_health", None)
+            if health and (resp.status_code == 404 or resp.status_code >= 500):
+                # no health route (14 and older); or a 500 of db_server_status, which opens the database postgres:
+                # a role let into its own database only is refused there while its Odoo serves (review, 12/12/2026),
+                # so the login page, which opens the instance's database, says whether it answers
+                started = time.monotonic()
+                resp = await client.get(f"http://127.0.0.1:{port}{path}?{PROBE}=1", timeout=TIMEOUT)
         except httpx.HTTPError as exc:
             return False, None, type(exc).__name__
         ms = int((time.monotonic() - started) * 1000)
@@ -310,10 +351,14 @@ class Monitor:
     async def check_instance(self, client: httpx.AsyncClient, inst) -> None:
         if self.jobs.is_busy(inst.key):
             return  # a restart, an update, a restore: not a fall
-        ok, ms, why = await self.probe(client, inst)
         entry = self.instances.setdefault(inst.key, {"state": "unknown", "fails": 0, "checks": []})
+        sample = self.sampled(entry, time.time())
+        ok, ms, why = await self.probe(client, inst)
         now = time.time()
-        entry["checks"] = (entry.get("checks") or [])[-(KEEP - 1):] + [[int(now), ok, ms]]
+        check = [int(now), ok, ms]
+        entry["last"] = check
+        if sample:
+            entry["checks"] = (entry.get("checks") or [])[-(KEEP - 1):] + [check]
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
         if ok:
             entry["fails"] = 0
@@ -328,14 +373,14 @@ class Monitor:
             return
         entry["fails"] = entry.get("fails", 0) + 1
         if entry.get("state") == "stopped":
-            entry["checks"][-1][1] = STOPPED
+            check[1] = STOPPED
             return
         if entry.get("state") == "down":
             # down, then stopped on purpose (or found stopped after OmniaCLI was away): stopped from now, not
             # a fall that lasts
             if await self.run_state(inst) == "stopped":
                 entry.update(state="stopped", since=stamp)
-                entry["checks"][-1][1] = STOPPED
+                check[1] = STOPPED
                 return
         else:
             if entry["fails"] < DOWN_AFTER:
@@ -344,13 +389,15 @@ class Monitor:
             if state == "stopped":
                 # the checks of this run without an answer were of an instance stopped on purpose
                 entry.update(state="stopped", since=stamp)
-                for check in entry["checks"][-entry["fails"]:]:
-                    if not check[1]:
-                        check[1] = STOPPED
+                check[1] = STOPPED
+                for kept in reversed(entry["checks"]):
+                    if kept[1]:
+                        break  # the samples since its last answer
+                    kept[1] = STOPPED
                 return
             entry.update(state="down", since=stamp)
             await self.tell(inst.server, f"{inst.key} is down",
-                            f"{inst.key} has not answered for {entry['fails']} minutes ({why}); its service says: {state}.\n"
+                            f"{inst.key} has not answered {entry['fails']} checks in a row ({why}); its service says: {state}.\n"
                             f"Its address: {inst.web_url or '?'}",
                             {"event": "instance.down", "level": "critical", "instance": inst.key, "reason": why,
                              "checks": entry["fails"]})
@@ -564,7 +611,8 @@ class Monitor:
 
     async def round(self) -> None:
         async with httpx.AsyncClient(follow_redirects=False) as client:
-            await asyncio.gather(*(self.check_instance(client, inst) for inst in self.targets()),
+            now = time.time()
+            await asyncio.gather(*(self.check_instance(client, inst) for inst in self.targets() if self.due(inst, now)),
                                  return_exceptions=True)
         await self.check_load()
         await self.check_relays()

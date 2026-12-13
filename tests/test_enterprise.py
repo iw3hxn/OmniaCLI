@@ -19,7 +19,9 @@ from omniacli.composehelper import HelperError
 from omniacli.docker import DockerPlugin
 from omniacli.jobs import JobFailed
 
+from .test_api_handover_move import tokens
 from .test_app import AUTH, client, wait_job  # noqa: F401 - the client fixture
+from .test_mcp import HEADERS, call
 from .test_stacktemplates import root  # noqa: F401 - the helper as root
 from .test_workspace_repositories import instance  # noqa: F401 - acme-main, a template's instance
 from .test_workspaces import basic, post_as, workspaces  # noqa: F401 - the workspaces fixture
@@ -401,3 +403,33 @@ async def test_an_odoo_that_was_there_shows_its_enterprise(client, env, tmp_path
                if s["name"] == "srv") == (srv.production.restart.type in ("process", "systemd"))
     resp = await client.post("/api/servers/srv/enterprise", headers=POST, json={"on": True})
     assert resp.status_code == 400 and "not made from a template" in resp.json()["error"]
+
+
+async def test_the_switch_through_the_rest_api_and_mcp(ent, client):
+    """MCP with REST (Carlo, 12/12/2026, after CAR-1150: «Charles deve essere autonomo»): POST
+    /api/v1/instances/{server}/enterprise and the tool enterprise_switch do what the page's switch does, one function:
+    an admin token of the machine with confirm = the server's name; never a developer's, a workspace's or a CI's."""
+    calls, settings = ent["ent"], ent["settings"]
+    _state("19.0")
+    found = await tokens(client)
+    url = "/api/v1/instances/acme-main/enterprise"
+    for who in ("developer", "workspace", "ci"):
+        resp = await client.post(url, headers=found[who], json={"on": True, "confirm": "acme-main"})
+        assert resp.status_code == 403, (who, resp.text)
+    resp = await client.post(url, headers=found["admin"], json={"on": True})
+    assert resp.status_code == 400 and resp.json()["error"]["code"] == "confirm_required", resp.text
+    resp = await client.post(url, headers=found["admin"], json={"on": True, "confirm": "acme-main"})
+    assert resp.status_code == 202, resp.text
+    job = await wait_job(client, resp.json()["job"]["id"])
+    assert job["status"] == "success", job["lines"]
+    assert ("enterprise", "acme", str(settings.workspaces["acme"].storage), "main", "on") in calls["helper"]
+    resp = await client.post(url, headers=found["admin"], json={"on": True, "confirm": "acme-main"})
+    assert resp.status_code == 400 and "already" in resp.json()["error"]["message"]
+    # MCP: the same function, off again
+    calls["modules"] = {"base": "installed"}
+    refused = await call(client, "enterprise_switch", server_name="acme-main", on=False, confirm="acme-main")
+    assert "admin" in refused["error"]
+    done = await call(client, "enterprise_switch", headers={**HEADERS, **found["admin"]}, server_name="acme-main",
+                      on=False, confirm="acme-main", wait_seconds=30)
+    assert done["status"] == "success", done
+    assert ("enterprise", "acme", str(settings.workspaces["acme"].storage), "main", "off") in calls["helper"]

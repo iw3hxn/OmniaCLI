@@ -69,6 +69,7 @@ from . import stagingmail
 from . import deploys, zerodowntime
 from . import github
 from . import moduleupload, selfupdate, sshkeys
+from . import odoologins
 from . import bell, brand, osupdates
 from . import offsite
 from . import dumpinfo
@@ -457,6 +458,8 @@ WORKSPACE_ROUTES = frozenset({
     "/api/servers/{server}/{role}/monitor", "/api/v1/instances/{server}/{role}/monitor",
     # the detail of a row of its slowest pages, as the table (Odoo's profiler is the machine's admins')
     "/api/servers/{server}/{role}/monitor/page",
+    # the logins of its Odoo's users (odoologins.py): its admins
+    "/api/servers/{server}/{role}/logins", "/api/v1/instances/{server}/{role}/logins",
     "/api/servers/{server}/{role}/database", "/api/servers/{server}/{role}/database/terminate",
     "/servers/{server}/{role}/restart", "/servers/{server}/{role}/start", "/servers/{server}/{role}/stop",
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
@@ -838,6 +841,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # history recorded it last
     instance_space = instancespace.InstanceSpace(instance_history)
     instance_log.space = instance_space
+    # the logins of Odoo's users picked out of the same lines (odoologins.py): kept apart, KEEP_DAYS days, for the
+    # admins of the instance only
+    odoo_logins = odoologins.LoginArchive(settings.jobs_dir.parent / "logins")
+    instance_log.logins = odoo_logins
 
     def instance_disk(instance, customer: bool = False) -> tuple[dict | None, bool]:
         """The disk that holds the instance ({kind, used, free, total, percent, day, full}; mount for the machine's
@@ -1875,6 +1882,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "pitr": lambda *a, **k: pitr_act(*a, **k),
                                              # the monitor of an instance (UX-018): the pages' code
                                              "monitor": lambda *a, **k: instance_monitor_view(*a, **k),
+                                             # the logins of its Odoo (odoologins.py): the pages' code
+                                             "logins": lambda *a, **k: odoo_logins_view(*a, **k),
+                                             # Odoo Enterprise on or off for an instance: the page's switch
+                                             "enterprise": lambda *a, **k: enterprise_switch_act(*a, **k),
                                              # a row of its slowest pages and Odoo's profiler: the pages' code
                                              "monitor_page": lambda *a, **k: monitor_page_view(*a, **k),
                                              "profiling": lambda *a, **k: profiling_act(*a, **k),
@@ -4283,6 +4294,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return await instance_monitor_view(instance, period, customer_view(request) is not None,
                                            **monitor_audience(request.state.user))
 
+    def odoo_logins_view(instance: Instance, period: str, me: Principal) -> tuple[int, dict]:
+        """(status, answer) of the logins of an instance's Odoo over a period (odoologins.stats): its admins
+        only, the machine's or its workspace's, since a login and an address are a person's."""
+        if not me.can("admin"):
+            return 403, {"error": "The logins of Odoo are read by the admins of the instance", "code": "forbidden"}
+        if period not in odoologins.PERIODS:
+            return 400, {"error": f"The period is one of {', '.join(odoologins.PERIODS)}", "code": "invalid_request"}
+        now = time.time()
+        events = odoo_logins.events(instance.key, now - odoologins.PERIODS[period], now)
+        return 200, {"instance": instance.key, "read": monitored(instance.key), "keep_days": odoo_logins.keep_days,
+                     **odoologins.stats(events, period, now)}
+
+    @app.get("/api/servers/{server}/{role}/logins")
+    async def instance_logins(request: Request, server: str, role: str, period: str = odoologins.DEFAULT_PERIOD):
+        """The logins of an instance's Odoo over the period (24h, 7d, 30d, 90d): totals, by hour or day, who,
+        from which address, the addresses with many failures, the last ones."""
+        instance = get_instance(server, role)
+        code, data = await asyncio.to_thread(odoo_logins_view, instance, period, request.state.user)
+        return data if code == 200 else JSONResponse(data, status_code=code)
+
     # --- the detail of a row of the slowest pages, and Odoo's profiler (AD-019, «Dettaglio di una pagina e
     # profilazione»): one function each for the page, the REST API and MCP
 
@@ -6243,6 +6274,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             instance_history.renamed(old, new)
         except (OSError, ValueError) as exc:
             _logger.warning("The monitor's history of %s did not follow it to %s: %s", old, new, exc)
+        try:
+            odoo_logins.renamed(old, new)
+        except (OSError, ValueError) as exc:
+            _logger.warning("The logins to Odoo of %s did not follow it to %s: %s", old, new, exc)
         moved = {}
         for key in [k for k in monitor.instances if k.partition("/")[0] in (old, new)]:
             entry = monitor.instances.pop(key)
@@ -6296,10 +6331,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except (OSError, ValueError) as exc:
             _logger.warning("The monitor of %s does not know where its log starts here: %s", key, exc)
 
+    async def logins_left(job, key: str) -> None:
+        """The logins to Odoo of key gone from here with its instance: they do not travel, and a login and an address
+        are a person's, never kept on a machine the instance left (review, 12/12/2026)."""
+        try:
+            async with instance_log.lock(key):
+                await asyncio.to_thread(odoo_logins.drop, key)
+        except (OSError, ValueError) as exc:
+            job.warn(f"Its logins to Odoo kept here were not deleted ({exc})")
+
     async def monitor_left(job, key: str) -> None:
-        """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5)."""
+        """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5); its logins to
+        Odoo go too."""
         async with instance_log.lock(key):
             await asyncio.to_thread(instance_history.drop, key)
+        await logins_left(job, key)
         job.log("Its monitor's history went with it: none is kept here")
 
     async def offsite_renamed(old: str | None, new: str | None) -> None:
@@ -7101,38 +7147,38 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         "Odoo would not start without their code. Uninstall them in Odoo (Apps), then switch it off")
         return None
 
-    @app.post("/api/servers/{server}/enterprise", dependencies=[Depends(admin)])
-    async def enterprise_switch(request: Request, server: str, payload: dict = Body(...),
-                                me: Principal = Depends(current_user)):
-        """Odoo Enterprise on or off for an instance made from a template: a
-        job, which fetches its version first when this machine has no copy of
-        it, writes the instance's files (root's helper) and restarts its Odoo.
-        No module is installed: web_enterprise is installed by its own button."""
+    async def enterprise_switch_act(server: str, on: bool, me: Principal, source: str):
+        """Odoo Enterprise on or off for an instance made from a template, the page's switch, the REST API's and
+        MCP's enterprise_switch (Carlo, 12/12/2026, after CAR-1150: «Charles deve essere autonomo»): a job, which
+        fetches its version first when this machine has no copy of it, writes the instance's files (root's helper)
+        and restarts its Odoo. No module is installed: web_enterprise is installed by its own button. The job;
+        ApiError: why not. Who may: an admin of the machine (enterprise_admin); a production's confirm is the
+        caller's."""
         if not enterprise_admin(me):
-            return refuse("An admin of the machine switches Odoo Enterprise", status.HTTP_403_FORBIDDEN)
+            raise ApiError(403, "forbidden", "An admin of the machine switches Odoo Enterprise")
         srv = settings.servers.get(server)
         if srv is None:
-            return refuse(f"No server {server}", status.HTTP_404_NOT_FOUND)
+            raise ApiError(404, "not_found", f"No server {server}")
         made = workspace_of(server)
         if made is None:
-            return refuse(f"{server} was not made from a template: its code is not OmniaCLI's, and neither is its "
-                          "addons_path. Odoo Enterprise is added there by hand")
+            raise ApiError(400, "refused", f"{server} was not made from a template: its code is not OmniaCLI's, and "
+                                           "neither is its addons_path. Odoo Enterprise is added there by hand")
         ws, instance = made
         inst = srv.production or srv.test
         meta = instance_meta(inst)
         series = enterprise.series_of_template(str(meta.get("template") or ""))
         if series is None:
-            return refuse(f"Its template {meta.get('template') or '?'} names no version of Odoo")
-        on = payload.get("on") is True
+            raise ApiError(400, "refused", f"Its template {meta.get('template') or '?'} names no version of Odoo")
         now = enterprise.of_meta(meta)
         if on == bool(now):
-            return refuse(f"Odoo Enterprise is on for {server} already" if on else f"Odoo Enterprise is off for {server} already")
+            raise ApiError(400, "refused", f"Odoo Enterprise is on for {server} already" if on
+                           else f"Odoo Enterprise is off for {server} already")
         if on and enterprise.state(series) is None and enterprise_source()[0] is None:
-            return refuse("Say first where its code comes from: Settings › Odoo Enterprise")
+            raise ApiError(400, "refused", "Say first where its code comes from: Settings › Odoo Enterprise")
         if not on:
             why = await enterprise_refusal(srv, series)
             if why:
-                return refuse(why, status.HTTP_409_CONFLICT)
+                raise ApiError(409, "conflict", why)
         roles = [r for r in ROLES if getattr(srv, r) is not None]
 
         async def action(job):
@@ -7157,8 +7203,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.result = {"server": server, "enterprise": on, "series": series}
 
         job = jobs.submit(f"Switch Odoo Enterprise on for {server}" if on else f"Switch Odoo Enterprise off for {server}",
-                          [*(f"{server}/{r}" for r in roles), f"{ENTERPRISE_KEY}/{series}"], f"manual: {me}", action,
+                          [*(f"{server}/{r}" for r in roles), f"{ENTERPRISE_KEY}/{series}"], source, action,
                           workspace=ws.name)
+        return job
+
+
+    @app.post("/api/servers/{server}/enterprise", dependencies=[Depends(admin)])
+    async def enterprise_switch(request: Request, server: str, payload: dict = Body(...),
+                                me: Principal = Depends(current_user)):
+        """Odoo Enterprise on or off for an instance made from a template (enterprise_switch_act)."""
+        try:
+            job = await enterprise_switch_act(server, payload.get("on") is True, me, f"manual: {me}")
+        except ApiError as exc:
+            return refuse(exc.message, exc.status)
         return {"job": job.id}
 
     @app.post("/api/servers/{server}/{role}/enterprise/install", dependencies=[Depends(admin)])
@@ -30077,6 +30134,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 elif history:
                     job.warn(f"Its monitor's history did not arrive on {link.name}: it stays here, and goes with it "
                              "when it comes back")
+                if not (history and synced.get("monitor")):
+                    await logins_left(job, inst.key)
                 if given["schedules"]:
                     job.log(f"Its schedules run there now: {', '.join(sorted(given['schedules']))}"
                             + (f" (to {', '.join(sorted(given['destinations']))})" if given["destinations"] else ""))
@@ -36390,6 +36449,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return api_started(request, lambda: add_repository(server, asked, f"api: {me}", token=True))
         return await api_once(request, me, idempotency_key, run)
 
+    @api_router.post(P + "/instances/{server}/enterprise", status_code=202, response_model=apiv1.Accepted,
+                     summary="Switch Odoo Enterprise on or off for an instance",
+                     description="The switch «Odoo Enterprise» of an instance made from a template: on, its version's "
+                                 "code first in the addons path of production and test (fetched first when this "
+                                 "machine has no copy of it), both restarted; nothing installed (web_enterprise has "
+                                 "its own button). Off is refused while a module of it is installed. A job. An admin "
+                                 "token of the machine, never a workspace's nor a CI token; on a production confirm = "
+                                 "the server's name.")
+    async def api_enterprise_switch(request: Request, body: apiv1.EnterpriseBody,
+                                    server: str = PathParam(description="The server's name"),
+                                    idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                    me: Principal = Depends(api_token)):
+        inst = api_instance(me, server, "production")
+
+        async def run():
+            if settings.token_ci(me.name) or me.ci:
+                raise ApiError(403, "production_by_hand", f"A CI token never switches Odoo Enterprise: it restarts "
+                                                          f"the production of {server}")
+            if not enterprise_admin(me):
+                raise ApiError(403, "forbidden", "Switching Odoo Enterprise needs an admin token of the machine; "
+                                                 f"this one is {me.role}{' of a workspace' if me.workspaces else ''}")
+            api_production(me, inst, "Switching Odoo Enterprise", body.confirm)
+            job = await enterprise_switch_act(server, body.on, me, f"api: {me}")
+            return api_accepted(request, job)
+        return await api_once(request, me, idempotency_key, run)
+
     # --- the handover of a workspace and the move of an instance (AD-008 §9 step 10, UX-014 A13 and B6): the
     # pages' code itself, called by the REST API and MCP alike (machine_act), with their rules first
     # (apiguard.machine_refusal: a token of the machine, never a CI's, the admin role, confirm = the name typed)
@@ -37276,6 +37361,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                             description="1h, 24h (the default), 7d or 14d"),
                                         me: Principal = Depends(api_token)):
         return api_answer(*monitor_page_view(api_instance(me, server, role), path, period, me))
+
+    @api_router.get(P + "/instances/{server}/{role}/logins", summary="Read the logins to an instance's Odoo",
+                    description="The logins to the instance's Odoo read from its log (Odoo 15 and later write them at "
+                                "INFO), as the Monitoring tab shows them: totals (ok, failed, people, addresses), "
+                                "series by hour (24h) or day, the people and the addresses with their counts, the "
+                                "addresses with 10 failed logins or more, the last 50. An admin token, the machine's "
+                                "or the instance's workspace's: a login and an address are a person's.")
+    async def api_instance_logins(server: str = PathParam(description="The server's name"),
+                                  role: str = PathParam(description="production or test"),
+                                  period: str = Query(odoologins.DEFAULT_PERIOD, description="24h, 7d (the default), "
+                                                                                             "30d or 90d"),
+                                  me: Principal = Depends(api_token)):
+        return api_answer(*await asyncio.to_thread(odoo_logins_view, api_instance(me, server, role), period, me))
 
     @api_router.get(P + "/instances/{server}/{role}/profiling", summary="Read Odoo's profiler of an instance",
                     description="Whether the window of Odoo's profiler is open and until when (until: Unix time), who "
