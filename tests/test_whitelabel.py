@@ -227,7 +227,7 @@ async def test_the_tab_icon_follows_the_logo(workspaces, client):  # noqa: F811
 async def test_the_options_page_changes_the_tab_icon_at_once(workspaces, client):  # noqa: F811
     page = (await client.get("/options", headers={**PAGE, "Accept-Language": "it"})).text
     section = page.split('id="whitelabel"', 1)[1].split("</section>", 1)[0]
-    assert "meglio quadrato; è anche l&#39;icona della scheda del browser" in section
+    assert "SVG quadrato, al massimo 256 kB; è anche l&#39;icona della scheda" in section
     assert "Favicon" not in section and "favicon" not in section.lower()
     # after Use this logo and Take the logo away, the script sets the tab's icon as it sets the header's logo
     assert 'tabIcon("" + data.url, data.kind);' in page and 'tabIcon("", "");' in page

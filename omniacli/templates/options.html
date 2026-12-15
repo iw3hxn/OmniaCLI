@@ -266,7 +266,7 @@
           <input type="file" id="brand-logo" accept="image/png,image/svg+xml,.png,.svg" style="width: auto; max-width: 100%" aria-describedby="brand-logo-hint">
           <button type="button" id="brand-logo-send" title="{{ _('Puts the chosen file as the logo of the panel at once, for every page') }}">{{ _("Use this logo") }}</button>
           <button type="button" id="brand-logo-remove" {% if not machine_logo %}hidden{% endif %} title="{{ _('Takes your logo away: the «O» of OmniaSolutions again') }}">{{ _("Take the logo away") }}</button>
-        </div><small class="hint" id="brand-logo-hint">{{ _('A PNG or an SVG of at most 256 kB, square looks best; it is also the icon of the browser tab') }}</small>
+        </div><small class="hint" id="brand-logo-hint">{{ _('A square PNG or SVG, at most 256 kB; it is also the icon of the browser tab') }}</small>
         <p id="brand-logo-said" class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);" aria-live="polite"></p>
       </div>
     </div>

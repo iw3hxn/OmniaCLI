@@ -25,7 +25,7 @@ L'icona segue il logo, senza un caricamento separato: il logo è già il paramet
 
 ## 4. Testo
 
-Suggerimento del logo: EN «A PNG or an SVG of at most 256 kB, square looks best; it is also the icon of the browser tab», IT «Un PNG o un SVG di al massimo 256 kB, meglio quadrato; è anche l'icona della scheda del browser».
+Suggerimento del logo: EN «A square PNG or SVG, at most 256 kB; it is also the icon of the browser tab», IT «Un PNG o un SVG quadrato, al massimo 256 kB; è anche l'icona della scheda».
 
 ## 5. HIDE
 
