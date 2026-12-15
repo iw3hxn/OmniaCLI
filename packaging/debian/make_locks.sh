@@ -13,7 +13,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 IMAGES=("$@")
-[ ${#IMAGES[@]} -gt 0 ] || IMAGES=(ubuntu:22.04 debian:12 ubuntu:24.04 debian:13)
+[ ${#IMAGES[@]} -gt 0 ] || IMAGES=(ubuntu:22.04 debian:12 ubuntu:24.04 debian:13 ubuntu:26.04)
 # the direct dependencies; the lock pins them and everything they pull in
 DIRECT="fastapi uvicorn websockets jinja2 pyyaml httpx mcp croniter cryptography segno webauthn"
 TEST_DEPS="pytest pytest-asyncio httpx"

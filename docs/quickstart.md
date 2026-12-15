@@ -11,7 +11,7 @@ data. If OmniaCLI is already running for you somewhere, see
 
 | | |
 |---|---|
-| **Operating system** | Debian 11, 12, 13 or Ubuntu 22.04, 24.04, amd64 |
+| **Operating system** | Debian 11, 12, 13 or Ubuntu 22.04, 24.04, 26.04, amd64 |
 | **Python** | 3.10 or newer. On Debian 11 (Python 3.9) the package uses a local `python3.10`+ if there is one, otherwise it downloads Python 3.12 into `/opt/omniacli/python` |
 | **Network while installing** | PyPI (the package builds its venv there), and `github.com` when Python 3.12 has to be downloaded |
 | **Access** | `sudo` on the machine |

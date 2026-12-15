@@ -51,13 +51,13 @@ main() {
     # shellcheck source=/dev/null
     . /etc/os-release
     case "$ID:$VERSION_ID" in
-        ubuntu:22.04|ubuntu:24.04|debian:11|debian:12|debian:13) echo "$PRETTY_NAME" ;;
+        ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:11|debian:12|debian:13) echo "$PRETTY_NAME" ;;
         # an older Odoo server (Odoo 12 or 13 on 20.04, say): OmniaCLI alone, on a Python 3.12 of its own
         # (the system's is 3.8); the workspaces want a newer system (Docker, cgroup v2, nginx)
         ubuntu:20.04)
-            [ "$MODE" = existing ] || fail "$PRETTY_NAME is supported only as a server that already has Odoo (OmniaCLI alone, its instances adopted): a clean server needs Ubuntu 22.04 or 24.04, Debian 11, 12 or 13"
+            [ "$MODE" = existing ] || fail "$PRETTY_NAME is supported only as a server that already has Odoo (OmniaCLI alone, its instances adopted): a clean server needs Ubuntu 22.04, 24.04 or 26.04, Debian 11, 12 or 13"
             echo "$PRETTY_NAME: OmniaCLI alone, on a Python of its own" ;;
-        *) fail "$PRETTY_NAME is not supported: Ubuntu 22.04 or 24.04, Debian 11, 12 or 13 (Ubuntu 20.04 as a server that already has Odoo)" ;;
+        *) fail "$PRETTY_NAME is not supported: Ubuntu 22.04, 24.04 or 26.04, Debian 11, 12 or 13 (Ubuntu 20.04 as a server that already has Odoo)" ;;
     esac
     case "$(dpkg --print-architecture)" in
         amd64|arm64) ;;
@@ -101,6 +101,17 @@ main() {
         fi
         docker compose version 2>/dev/null \
             || echo "WARNING: no docker compose here (Debian 12: install Docker's docker-ce and docker-compose-plugin)"
+
+        # Ubuntu 26.04 runs sudo-rs as sudo: it refuses a wildcard inside an argument, the fence of the
+        # workspaces' compose helper to their storages (compose-helper <storage>/* *); the classic sudo,
+        # which 26.04 still ships, takes it (Ubuntu's own way back: the alternative sudo)
+        if sudo --version 2>/dev/null | head -n 1 | grep -q '^sudo-rs'; then
+            step "the classic sudo (sudo-rs refuses the workspaces' sudoers lines)"
+            apt-get install "${APT_OPTIONS[@]}" sudo
+            [ -x /usr/bin/sudo.ws ] || fail "no classic sudo (/usr/bin/sudo.ws) after installing the package sudo"
+            update-alternatives --set sudo /usr/bin/sudo.ws
+            sudo --version | head -n 1
+        fi
     fi
 
     step "OmniaCLI"

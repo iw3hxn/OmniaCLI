@@ -51,7 +51,7 @@ script, or an Odoo that OmniaCLI starts itself.
 
 ## Quick start
 
-On Debian 11–13 or Ubuntu 22.04/24.04 (amd64 or arm64):
+On Debian 11–13 or Ubuntu 22.04/24.04/26.04 (amd64 or arm64):
 
 ```bash
 wget https://github.com/OmniaGit/OmniaCLI/releases/latest/download/OmniaCLI.deb
@@ -521,7 +521,7 @@ prepared before Test & activate. The job's log opens in a new tab.
 
 ## Install from the Debian package
 
-Supported: Debian 11, 12, 13 and Ubuntu 22.04, 24.04 (amd64 or arm64); Ubuntu 20.04 only as a server that already has Odoo (Add a server › a server with Odoo: OmniaCLI alone, on the Python 3.12 the package downloads, since the system's is 3.8). OmniaCLI needs
+Supported: Debian 11, 12, 13 and Ubuntu 22.04, 24.04, 26.04 (amd64 or arm64; 26.04 runs OmniaCLI on its Python 3.14, and with the workspaces on the classic sudo: its default sudo-rs refuses the wildcard of the compose helper's sudoers lines, so Add a server switches a clean 26.04 to it with `update-alternatives --set sudo /usr/bin/sudo.ws`, and the package says that command otherwise); Ubuntu 20.04 only as a server that already has Odoo (Add a server › a server with Odoo: OmniaCLI alone, on the Python 3.12 the package downloads, since the system's is 3.8). OmniaCLI needs
 Python 3.10 or newer: the package uses the system `python3` when it is 3.10+,
 otherwise (Debian 11, Python 3.9) a local `python3.10`+ already installed (in
 the `PATH` or `/usr/local/bin`, the newest first), otherwise it downloads a
@@ -6248,7 +6248,7 @@ the new public key on every instance; a stolen one, the same at once.
 admins') shows every machine as a card (this one and the linked ones: its
 state, CPU with its last minutes, memory, disk, instances and stagings,
 cores, OmniaCLI's version, read through the link) and prepares a
-new server from here, as a hosting panel does: a clean Ubuntu 22.04 or 24.04
+new server from here, as a hosting panel does: a clean Ubuntu 22.04, 24.04 or 26.04
 or Debian 11, 12 or 13 (amd64 or arm64), given by its address and an SSH user, ends
 linked to this OmniaCLI with its workspaces ready, in about 10 to 20
 minutes.

@@ -15,7 +15,7 @@ set -euo pipefail
 DEB="$(readlink -f "${1:?usage: test_deb.sh <package.deb> [image ...]}")"
 shift
 IMAGES=("$@")
-[ ${#IMAGES[@]} -gt 0 ] || IMAGES=(debian:11 debian:11+localpy ubuntu:22.04 debian:12 ubuntu:24.04 debian:13)
+[ ${#IMAGES[@]} -gt 0 ] || IMAGES=(debian:11 debian:11+localpy ubuntu:22.04 debian:12 ubuntu:24.04 debian:13 ubuntu:26.04)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOGS="$(mktemp -d)"
 
@@ -503,6 +503,14 @@ install -d -o root -g root -m 755 "$WS_USER"
 echo real > "$WS_USER/marker"
 printf 'workspaces:\n  storage:\n    default: %s\n    mine: %s\n' "$WS_DEFAULT" "$WS_USER" >> /etc/omniacli/omniacli.yaml
 echo OMNIACLI_WORKSPACES=1 >> /etc/default/omniacli
+if sudo --version 2>/dev/null | head -n 1 | grep -q '^sudo-rs'; then
+    # Ubuntu 26.04: sudo-rs refuses the compose helper's wildcard; the postinst says how, provision.sh does it
+    dpkg-reconfigure omniacli > /tmp/reconf.log 2>&1 && fail "the workspaces' sudoers lines taken by sudo-rs"
+    grep -q "update-alternatives --set sudo /usr/bin/sudo.ws" /tmp/reconf.log || { tail -5 /tmp/reconf.log; fail "sudo-rs: the postinst does not say how"; }
+    apt-get install -y -qq sudo > /dev/null 2>&1 && update-alternatives --set sudo /usr/bin/sudo.ws > /dev/null 2>&1 \
+        || fail "the classic sudo"
+    echo "sudo-rs: refused with the command to run, then the classic sudo"
+fi
 dpkg-reconfigure omniacli > /tmp/reconf.log 2>&1 || { tail -20 /tmp/reconf.log; fail "dpkg-reconfigure with OMNIACLI_WORKSPACES=1"; }
 wait_up || fail "service not up with OMNIACLI_WORKSPACES=1"
 grep 'storage ' /tmp/reconf.log || true
