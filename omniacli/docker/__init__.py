@@ -188,6 +188,43 @@ def backup_major(backup_zip: Path) -> int | None:
     return int(found.group(1)) if found else None
 
 
+# a line of the helper's output is logged up to this many bytes, and its rest counted
+LONG_LINE = 64 * 1024
+
+
+def _log_line(job: Job, raw: bytes, more: int) -> None:
+    text = raw.decode(errors="replace").rstrip()
+    job.log(text + (f" … ({more} more bytes of this line not logged)" if more else ""))
+
+
+async def _follow(job: Job, stream) -> None:
+    """The helper's output into the job log, line by line, a line longer
+    than LONG_LINE by its start: Odoo's restore that could not copy a
+    filestore raises one error listing every file, a line of megabytes, and
+    reading it whole stopped the job with «Separator is not found» and hid
+    that error (Allnow's 44 GB backup, 15/12/2026)."""
+    pending, head, more = b"", None, 0
+    while chunk := await stream.read(LONG_LINE):
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            if head is not None:
+                _log_line(job, head, more + len(line))
+                head, more = None, 0
+            else:
+                _log_line(job, line, 0)
+        if len(pending) > LONG_LINE:
+            if head is None:
+                head, more = pending[:LONG_LINE], len(pending) - LONG_LINE
+            else:
+                more += len(pending)
+            pending = b""
+    if head is not None:
+        _log_line(job, head, more + len(pending))
+    elif pending:
+        _log_line(job, pending, 0)
+
+
 async def _helper(job: Job, instance: Instance, action: str, *args: str,
                   stdin: Path | None = None, stdout: Path | None = None,
                   timeout: float = DATA_TIMEOUT) -> None:
@@ -207,12 +244,8 @@ async def _helper(job: Job, instance: Instance, action: str, *args: str,
             start_new_session=True)
         stream = proc.stderr if stdout else proc.stdout
 
-        async def follow():
-            async for line in stream:
-                job.log(line.decode(errors="replace").rstrip())
-
         try:
-            await asyncio.wait_for(asyncio.gather(follow(), proc.wait()), timeout)
+            await asyncio.wait_for(asyncio.gather(_follow(job, stream), proc.wait()), timeout)
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()

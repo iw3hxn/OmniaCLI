@@ -105,6 +105,9 @@ class _Lines:
             raise StopAsyncIteration
         return self.lines.pop(0)
 
+    async def read(self, size):
+        return self.lines.pop(0) if self.lines else b""
+
 
 def _zip(path, major="20.0"):
     with zipfile.ZipFile(path, "w") as zf:
@@ -555,3 +558,17 @@ def test_the_image_of_a_service(tmp_path, monkeypatch):
     assert calls[-1][:3] == ["/usr/bin/docker", "image", "inspect"]
     with pytest.raises(composehelper.HelperError):
         composehelper.image_state(tmp_path, ["web"])
+
+
+async def test_a_line_of_megabytes_is_logged_by_its_start():
+    """Odoo's restore that cannot copy a filestore raises one error listing every file: the job logs its start and
+    goes on to the next lines, and never stops on it (Allnow, 15/12/2026: «Separator is not found»)."""
+    chunks = [b"start\nshutil.Error: [", *[b"x" * 50_000] * 100, b"]\n", b"after\nlast without newline"]
+    one = job()
+    await plugin_module._follow(one, _Lines(chunks))
+    texts = [line.split(" ", 1)[1] for line in one.lines]
+    assert texts[0] == "start" and texts[-2:] == ["after", "last without newline"]
+    long = texts[1]
+    assert long.startswith("shutil.Error: [x") and len(long) < plugin_module.LONG_LINE + 100
+    total = len(b"shutil.Error: [") + 100 * 50_000 + 1
+    assert long.endswith(f" … ({total - plugin_module.LONG_LINE} more bytes of this line not logged)")
