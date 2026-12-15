@@ -241,7 +241,14 @@ EOF_STORAGES
     chmod 440 "$tmp"
     if ! visudo -cf "$tmp" >/dev/null; then
         rm -f "$tmp"
-        echo "omniacli: the sudoers lines of the workspaces do not check (visudo): nothing written" >&2
+        if sudo --version 2>/dev/null | head -n 1 | grep -q '^sudo-rs'; then
+            # Ubuntu 26.04: sudo-rs refuses the wildcard of the compose helper's lines (<storage>/* *)
+            echo "omniacli: OMNIACLI_WORKSPACES=1 needs the classic sudo here, sudo-rs refuses the wildcard of" \
+                 "the workspaces' sudoers lines: update-alternatives --set sudo /usr/bin/sudo.ws (package sudo)," \
+                 "then dpkg-reconfigure omniacli" >&2
+        else
+            echo "omniacli: the sudoers lines of the workspaces do not check (visudo): nothing written" >&2
+        fi
         exit 1
     fi
     mv "$tmp" "$WORKSPACES_SUDOERS"

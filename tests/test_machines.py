@@ -291,7 +291,8 @@ def test_what_discover_found_becomes_productions():
 
 
 @pytest.mark.parametrize("system, mode, ok", [
-    ("ubuntu:24.04", "clean", True), ("debian:11", "clean", True),
+    ("ubuntu:24.04", "clean", True), ("ubuntu:26.04", "clean", True), ("ubuntu:26.04", "existing", True),
+    ("debian:11", "clean", True), ("ubuntu:26.10", "clean", False),
     # an older Odoo server: OmniaCLI alone, adopting its instances; never as a clean server for the workspaces
     ("ubuntu:20.04", "existing", True), ("ubuntu:20.04", "clean", False),
     ("ubuntu:18.04", "existing", False), ("centos:7", "existing", False),
