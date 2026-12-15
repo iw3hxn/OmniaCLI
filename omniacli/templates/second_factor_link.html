@@ -8,9 +8,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ _("Two-step verification") }} · {{ brand.name }}</title>
-<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+{% if brand.logo %}<link rel="icon" href="{{ brand.logo }}" type="{{ 'image/svg+xml' if brand.logo_kind == 'svg' else 'image/png' }}">
+{% if brand.logo_kind == 'png' %}<link rel="apple-touch-icon" href="{{ brand.logo }}">
+{% endif %}{% else %}<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script>
+{% endif %}<script>
 // the theme chosen with the menu's button (base.html), before the page paints; none: the system's
 try { const t = localStorage.getItem("omniacli.theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 </script>

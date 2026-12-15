@@ -266,7 +266,7 @@
           <input type="file" id="brand-logo" accept="image/png,image/svg+xml,.png,.svg" style="width: auto; max-width: 100%" aria-describedby="brand-logo-hint">
           <button type="button" id="brand-logo-send" title="{{ _('Puts the chosen file as the logo of the panel at once, for every page') }}">{{ _("Use this logo") }}</button>
           <button type="button" id="brand-logo-remove" {% if not machine_logo %}hidden{% endif %} title="{{ _('Takes your logo away: the «O» of OmniaSolutions again') }}">{{ _("Take the logo away") }}</button>
-        </div><small class="hint" id="brand-logo-hint">{{ _('A PNG or an SVG of at most 256 kB, square looks best') }}</small>
+        </div><small class="hint" id="brand-logo-hint">{{ _('A PNG or an SVG of at most 256 kB, square looks best; it is also the icon of the browser tab') }}</small>
         <p id="brand-logo-said" class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);" aria-live="polite"></p>
       </div>
     </div>
@@ -495,6 +495,19 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
     if (!resp || !resp.ok) throw new Error(data.error || data.detail || W.unreachable);
     return data;
   }
+  // the tab's icon follows the logo of the header (UX-020): a PNG is also the icon of iOS's Home, an SVG has none
+  // there (iOS wants a PNG); no logo: the «O» of today
+  function tabIcon(href, kind) {
+    const head = document.head;
+    let icon = head.querySelector('link[rel="icon"]'), touch = head.querySelector('link[rel="apple-touch-icon"]');
+    if (!icon) { icon = document.createElement("link"); icon.rel = "icon"; head.appendChild(icon); }
+    if (href) { icon.href = href; icon.type = kind === "svg" ? "image/svg+xml" : "image/png"; icon.removeAttribute("sizes"); }
+    else { icon.href = "/favicon.ico"; icon.removeAttribute("type"); icon.setAttribute("sizes", "16x16 32x32 48x48 64x64"); }
+    const touchHref = href ? (kind === "png" ? href : "") : "/icon-180.png";
+    if (!touchHref) { if (touch) touch.remove(); return; }
+    if (!touch) { touch = document.createElement("link"); touch.rel = "apple-touch-icon"; icon.after(touch); }
+    touch.href = touchHref;
+  }
   document.getElementById("brand-logo-send").addEventListener("click", async () => {
     const chosen = file.files && file.files[0];
     if (!chosen) { logoSaid.textContent = W.choose; return; }
@@ -502,6 +515,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
       const data = await post("logo", chosen, chosen.type || "application/octet-stream");
       now.src = "{{ prefix }}" + data.url;
       document.querySelectorAll(".brand img").forEach((img) => { img.src = "{{ prefix }}" + data.url; });
+      tabIcon("{{ prefix }}" + data.url, data.kind);
       removeLogo.hidden = false; logoSaid.textContent = W.sent; file.value = "";
     } catch (e) { logoSaid.textContent = e.message; }
   });
@@ -510,6 +524,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
       await post("logo/delete", "{}", "application/json");
       now.src = "/icon-180.png";
       document.querySelectorAll(".brand img").forEach((img) => { img.src = "/icon-180.png"; });
+      tabIcon("", "");
       removeLogo.hidden = true; logoSaid.textContent = W.gone;
     } catch (e) { logoSaid.textContent = e.message; }
   });

@@ -7110,7 +7110,13 @@ test): no style is added, the name is OmniaCLI, the logo the «O».
   taken away by **Take the logo away**. It is kept in `brand/` next to the
   options (folder 700, file 600; a package purge takes it away) and served
   at `/brand/logo` without login (the login page shows it), with a policy
-  that runs nothing of it and no type guessed.
+  that runs nothing of it and no type guessed. The logo is also the **icon
+  of the browser tab** on every page, the login page and the pages without
+  login included, at the same address as the header's (with `?v=`, which
+  changes with each new logo, so the next page loaded shows it). A PNG is
+  also the icon of the iPhone's Home screen; an SVG is the tab's icon only,
+  with no Home icon (iOS wants a PNG): for Safari and the iPhone a PNG is
+  needed. No logo, or the logo taken away: the «O» of today, exactly.
 - Each change is in the access log. A linked machine's pages, seen through
   its link, carry that machine's look.
 
