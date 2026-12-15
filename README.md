@@ -6460,6 +6460,13 @@ its own, which a customer's domain often lacks.
   domain that resolves the same way, `off` gives none. Nothing behind NAT,
   where the machine has no public address of its own: there the page says
   that only a tunnel reaches the environment.
+- **A domain by itself.** A workspace made without a domain gets one at its
+  first instance, `<workspace>.<a-b-c-d>.sslip.io` (the domain of the
+  automatic names), and the instance is published there with its
+  certificate: `prova` of `allnow` opens at
+  `https://prova.allnow.185-131-214-224.sslip.io` without a DNS record of
+  anyone's. The job says so; the workspace's form changes it for the
+  customer's own domain. Not with the option off nor behind NAT.
 - **Said, not silent.** The job that makes the instance or the staging ends
   with a warning — `<name> is not recognized: it has no DNS record`, where
   it is opened instead, the `A` record to add — and its page says the same

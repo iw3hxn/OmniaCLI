@@ -6501,6 +6501,38 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     f"it also answers on {name}")
         return settings.workspaces[ws.name], set(added)
 
+    async def automatic_domain(job, ws: Workspace) -> Workspace:
+        """A workspace made without a domain gets, at its first instance, one
+        that resolves by itself: <workspace>.<a-b-c-d>.<domain of the automatic
+        names> (sslip.io), so that its instances open at a name with HTTPS
+        (prova.allnow.185-131-214-224.sslip.io) without anyone's DNS record.
+        Its admins change it in the workspace's form for the customer's own.
+        Nothing with a domain, the option off, no storage or no public IPv4."""
+        domain = settings.options.automatic_names
+        if ws.domain or not domain or not ws.storage:
+            return ws
+        here = await asyncio.to_thread(workspaceweb.machine_addresses, shutil.which("ip"))
+        address = public_ipv4(here)
+        if not address:
+            return ws
+        name = f"{ws.name}.{address.replace('.', '-')}.{domain}"
+        async with workspaces_lock:
+            current = settings.workspaces.get(ws.name)
+            if current is None or current.domain:
+                return current or ws
+            try:
+                found = parse_workspaces({**{n: w.to_dict() for n, w in settings.workspaces.items()},
+                                          ws.name: {**current.to_dict(), "domain": name}}, settings.storage_roots)
+            except ConfigError as exc:
+                job.log(f"No automatic domain: {exc}")
+                return current
+            if await store_workspaces(found) is not None:
+                job.log(f"No automatic domain: {settings.workspaces_file} cannot be written")
+                return current
+        job.log(f"Workspace {ws.name} had no domain: it is now {name}, which resolves to this machine by itself; "
+                "its admins set the customer's own in the workspace's form")
+        return settings.workspaces[ws.name]
+
     # what name_problem read from the DNS, kept a minute: the page of an instance asks it at every load
     name_problems_seen: dict[tuple, tuple[float, dict | None]] = {}
     NAME_PROBLEM_SECONDS = 60
@@ -7787,6 +7819,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job.log(f"Server {name}: production at http://127.0.0.1:{parsed.production.options.http_port}"
                 + (f", test at http://127.0.0.1:{parsed.test.options.http_port}" if parsed.test else ""))
         current = settings.workspaces.get(ws.name)
+        if current is not None:
+            current = await automatic_domain(job, current)
         if current is not None and current.domain:
             try:
                 await publish_names(job, current)

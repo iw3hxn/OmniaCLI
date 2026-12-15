@@ -911,3 +911,67 @@ async def test_no_new_instance_without_docker(workspaces, client, env, monkeypat
     monkeypatch.setattr(workspaceops, "templates", lambda: {"odoo-19": object()})
     resp = await client.post("/api/instances/new", headers=POST, json={"version": "19"})
     assert resp.status_code == 400 and "Docker is not installed" in resp.text
+
+
+async def test_a_workspace_without_a_domain_gets_one_that_resolves_by_itself(workspaces, client, env, monkeypatch,
+                                                                            tmp_path):
+    """Carlo, 15/12/2026: «Non puoi usare quelli sslip.io? Avevamo detto che
+    li doveva gestire in autonomia». A workspace made without a domain gets,
+    at its first instance, <workspace>.<a-b-c-d>.sslip.io, and its instance
+    is published there; one with a domain, the option off or no public
+    address keeps what it has."""
+    from omniacli import workspaceweb
+
+    settings = env["settings"]
+    template = stacktemplates.load_template(Path(__file__).parent.parent / "templates" / "odoo-19")
+    monkeypatch.setattr(workspaceops, "templates", lambda: {template.name: template})
+    settings.storage_roots = {"main": str(tmp_path)}
+    beta = settings.workspaces["beta"]
+    beta.storage, beta.limits = "main", {"disk_gb": 50}
+    monkeypatch.setattr(workspaceops, "storage_path", lambda w: tmp_path)
+    ports = iter(range(20000, 20100, 2))
+
+    async def create_instance(job, w, instance, tpl, values, setup=None):
+        port = next(ports)
+        return {"type": "docker", **{role: {
+            "database": instance.replace("-", "_"), "odoo_service": "odoo", "db_service": "db", "http_port": port + i,
+            "update_modules": True, "restart": {"type": "compose", "service": str(tmp_path / instance / role), "sudo": True},
+            "repositories": []} for i, role in enumerate(("production", "test"))}}
+    published = []
+
+    async def publish(job, w, **kwargs):
+        published.append(w.domain)
+        return {}
+    address = {"now": {"185.131.214.224", "fe80::1"}}
+    monkeypatch.setattr(workspaceops, "create_instance", create_instance)
+    monkeypatch.setattr(workspaceops, "publish", publish)
+    monkeypatch.setattr(workspaceweb, "machine_addresses", lambda ip: address["now"])
+    monkeypatch.setattr(workspaceweb, "addresses_of", lambda host: ["185.131.214.224"])
+    resp = await client.post("/api/workspaces/beta/instances/create", headers=POST,
+                             json={"instance": "prova", "template": "odoo-19"})
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job["lines"]
+    assert settings.workspaces["beta"].domain == "beta.185-131-214-224.sslip.io"
+    assert published == ["beta.185-131-214-224.sslip.io"]
+    assert any("had no domain: it is now beta.185-131-214-224.sslip.io" in line for line in job["lines"])
+    # kept in the file, as the form saves it
+    assert yaml.safe_load(settings.workspaces_file.read_text())["workspaces"]["beta"]["domain"] == \
+        "beta.185-131-214-224.sslip.io"
+    # the second instance: the domain the workspace has is kept
+    resp = await client.post("/api/workspaces/beta/instances/create", headers=POST,
+                             json={"instance": "altra", "template": "odoo-19"})
+    assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
+    assert settings.workspaces["beta"].domain == "beta.185-131-214-224.sslip.io"
+    # behind NAT (machine_addresses finds no public address) or with the option off: no domain, nothing published
+    for change in ({"now": set()}, None):
+        settings.workspaces["beta"].domain = ""
+        published.clear()
+        if change:
+            address.update(change)
+        else:
+            address["now"] = {"185.131.214.224"}
+            settings.options.automatic_names = ""
+        resp = await client.post("/api/workspaces/beta/instances/create", headers=POST,
+                                 json={"instance": f"x{len(settings.workspaces['beta'].servers)}", "template": "odoo-19"})
+        assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
+        assert settings.workspaces["beta"].domain == "" and published == []
