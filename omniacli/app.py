@@ -319,12 +319,15 @@ def _page_context(request: Request) -> dict:
 
 def _brand_of(settings) -> dict:
     """name (OmniaCLI when none), custom (a name of its own), logo (the address of the logo, "" for the «O»),
+    logo_kind (png or svg, "" for the «O»: the tab's icon follows the logo, docs/ux/UX-020),
     css (the style for the colour, "" for none)."""
     options = settings.options if settings else None
     name = options.brand_name if options else ""
     version = brand.logo_version(settings.options_file) if settings else ""
+    path = brand.logo_path(settings.options_file) if version else None
     return {"name": name or brand.DEFAULT_NAME, "custom": bool(name),
             "logo": f"{brand.LOGO_ROUTE}?v={version}" if version else "",
+            "logo_kind": path.suffix[1:] if path is not None else "",
             "css": brand.css(options.brand_color) if options else ""}
 
 

@@ -5,9 +5,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ brand.name }}{% endblock %}</title>
-<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+{% if brand.logo %}<link rel="icon" href="{{ ('' if drawn_here else prefix) ~ brand.logo }}" type="{{ 'image/svg+xml' if brand.logo_kind == 'svg' else 'image/png' }}">
+{% if brand.logo_kind == 'png' %}<link rel="apple-touch-icon" href="{{ ('' if drawn_here else prefix) ~ brand.logo }}">
+{% endif %}{% else %}<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<script>
+{% endif %}<script>
 // What an answer of the machine names for the page to open (AD-017 slice 5): through a link the page is drawn by the
 // panel that looks, and its scripts open only a job's page whose id is a name (no slash, no . or .., no scheme) or a
 // path of this site under the page's prefix (no scheme, no //, no . or .. encoded or not, no backslash or space);

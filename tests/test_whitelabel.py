@@ -10,15 +10,22 @@ import stat
 import struct
 import zlib
 
+import httpx
 import pytest
 
 from omniacli import brand, notify
 from omniacli.config import Options, load_options, parse_options, save_options
 
+from .conftest import LINK_TOKEN
 from .test_app import AUTH, POST, client  # noqa: F401 - the client fixture
+from .test_central_pages import central  # noqa: F401 - the central fixture (a panel linked to a machine)
 from .test_workspaces import ORIGIN, basic, workspaces  # noqa: F401 - the workspaces fixture
 
 PAGE = {"Authorization": AUTH, "Accept": "text/html"}
+# the tab's icon of today (UX-020): with no logo the pages carry these two lines, byte for byte
+TODAYS_ICONS = ('<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">\n'
+                '<link rel="apple-touch-icon" href="/icon-180.png">\n')
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#0B5FFF"/></svg>'
 SAVE_BASE = {"shell": {"font_size": 14}, "tunnel": {"idle_hours": 4, "bind": "127.0.0.1", "ports": "18000-18099"}}
 
 
@@ -97,6 +104,11 @@ async def test_nothing_set_is_todays_look(workspaces, client):  # noqa: F811
     assert '<img src="/icon-180.png" alt=""><span class="brand-name">Omnia<span>CLI</span></span></a>' in page
     assert "<title>Login · OmniaCLI</title>" in login and "    <h1>Omnia<span>CLI</span></h1>\n" in login
     assert "--accent: #DC2626" in login and "--accent: #F87171" in login
+    # the tab's icon: the «O» of today, on the panel, the login page and the pages without login
+    no_login = [(await client.get(path, headers={"Accept": "text/html"})).text
+                for path in ("/invite/nothing", "/second-factor/nothing")]
+    for text in (page, login, *no_login):
+        assert "</title>\n" + TODAYS_ICONS in text and "/brand/logo" not in text
     # a name, a colour and a logo set, then taken away: the same pages again, byte for byte
     body = {**SAVE_BASE, "brand": {"name": "Acme Cloud", "color": "#0B5FFF"}}
     assert (await client.post("/api/options/save", headers=POST, json=body)).status_code == 200
@@ -107,6 +119,8 @@ async def test_nothing_set_is_todays_look(workspaces, client):  # noqa: F811
     assert (await client.post("/api/options/brand/logo/delete", headers=POST, json={})).status_code == 200
     assert (await client.get("/login", headers={"Accept": "text/html"})).text == login
     assert (await client.get("/", headers=PAGE)).text == page
+    assert [(await client.get(path, headers={"Accept": "text/html"})).text
+            for path in ("/invite/nothing", "/second-factor/nothing")] == no_login
 
 
 async def test_the_name_the_colour_and_the_logo_everywhere(workspaces, client):  # noqa: F811
@@ -168,3 +182,70 @@ async def test_the_options_page_section(workspaces, client):  # noqa: F811
     for tag, text in re.findall(r"(<button\b[^>]*>)(.*?)</button>", section, re.S):
         title = re.search(r'title="([^"]*)"', tag)
         assert title and title.group(1) != text.strip(), tag
+
+
+def icons(text: str) -> tuple[list, list]:
+    """The hrefs of the tab's icon and of the apple-touch-icon in a page's head, with their types."""
+    head = text.split("</head>", 1)[0]
+    return (re.findall(r'<link rel="icon" href="([^"]*)"(?: type="([^"]*)")?', head),
+            re.findall(r'<link rel="apple-touch-icon" href="([^"]*)"', head))
+
+
+async def all_four(client):  # noqa: F811
+    """A page of the panel, a page of the portal, the login page and the two pages without login."""
+    return [(await client.get("/", headers=PAGE)).text, (await client.get("/", headers={**basic("mario"), "Accept": "text/html"})).text,
+            *[(await client.get(path, headers={"Accept": "text/html"})).text
+              for path in ("/login", "/invite/nothing", "/second-factor/nothing")]]
+
+
+async def test_the_tab_icon_follows_the_logo(workspaces, client):  # noqa: F811
+    """UX-020: a PNG is the tab's icon and the Home's of iOS; an SVG the tab's only; a new logo a new address (the
+    browser asks it again at the next page); taken away, the «O» again."""
+    resp = await client.post("/api/options/brand/logo", headers={**POST, "Content-Type": "image/png"}, content=png(32, 32))
+    first = resp.json()["url"]
+    assert first.startswith("/brand/logo?v=")
+    for text in await all_four(client):
+        assert icons(text) == ([(first, "image/png")], [first]), text[:400]
+    # the header's logo is the same address: the tab and the header never show two marks
+    page = (await client.get("/", headers=PAGE)).text
+    assert f'<img src="{first}" alt="">' in page
+    # an SVG: the tab's icon, no icon for iOS's Home (it wants a PNG), never the «O» there
+    resp = await client.post("/api/options/brand/logo", headers={**POST, "Content-Type": "image/svg+xml"}, content=SVG)
+    second = resp.json()["url"]
+    assert resp.json()["kind"] == "svg" and second != first
+    for text in await all_four(client):
+        assert icons(text) == ([(second, "image/svg+xml")], []) and "/icon-180.png\"" not in text.split("</head>")[0]
+    served = await client.get(second)
+    assert served.content == SVG and served.headers["content-type"].startswith("image/svg+xml")
+    assert served.headers["cache-control"] == "public, max-age=300"
+    # taken away: the «O» of today
+    assert (await client.post("/api/options/brand/logo/delete", headers=POST, json={})).status_code == 200
+    for text in await all_four(client):
+        assert TODAYS_ICONS in text and icons(text) == ([("/favicon.ico", "")], ["/icon-180.png"])
+
+
+async def test_the_options_page_changes_the_tab_icon_at_once(workspaces, client):  # noqa: F811
+    page = (await client.get("/options", headers={**PAGE, "Accept-Language": "it"})).text
+    section = page.split('id="whitelabel"', 1)[1].split("</section>", 1)[0]
+    assert "meglio quadrato; è anche l&#39;icona della scheda del browser" in section
+    assert "Favicon" not in section and "favicon" not in section.lower()
+    # after Use this logo and Take the logo away, the script sets the tab's icon as it sets the header's logo
+    assert 'tabIcon("" + data.url, data.kind);' in page and 'tabIcon("", "");' in page
+
+
+async def test_through_a_link_the_tab_shows_the_logo_of_the_header(central):  # noqa: F811
+    """A machine's own page seen through its link carries that machine's logo under the link's prefix; a page this
+    panel draws for it carries this panel's logo, as its header."""
+    machine_file = central.machine.asgi.app.state.settings.options_file
+    brand.save_logo(machine_file, SVG)
+    theirs = f"/links/cliente/brand/logo?v={brand.logo_version(machine_file)}"
+    async with httpx.AsyncClient(transport=central.machine.asgi, base_url="http://customer.test") as machine:
+        page = (await machine.get("/servers/srv", headers={"Authorization": f"Bearer {LINK_TOKEN}", "Accept": "text/html",
+                                                           "X-OmniaCLI-Prefix": "/links/cliente"})).text
+    assert icons(page) == ([(theirs, "image/svg+xml")], []) and f'<img src="{theirs}" alt="">' in page
+    own_file = central.app.state.settings.options_file
+    brand.save_logo(own_file, png(16, 16))
+    ours = f"/brand/logo?v={brand.logo_version(own_file)}"
+    page = (await central.get("/links/cliente/about", headers=PAGE)).text
+    assert central.machine.asked and "/api/pages/about" in central.machine.asked
+    assert icons(page) == ([(ours, "image/png")], [ours]) and f'<img src="{ours}" alt="">' in page
