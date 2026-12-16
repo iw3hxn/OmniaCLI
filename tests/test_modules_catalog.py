@@ -445,6 +445,8 @@ async def test_the_modules_tab(modules, client):
     # in Italian
     page = (await client.get("/servers/acme-main", headers={**post_as("mario"), "Accept-Language": "it"})).text
     assert ">Moduli<" in page and "+ Aggiungi moduli" in page and "Cerca per nome o per cosa fa" in page
+    # while the instance's own modules are read (seconds, the first time) the dialog says it searches (16/12/2026)
+    assert 'searching: "Ricerca in corso' in page and "M.searching" in page
     # a user of the workspace sees no Modules tab
     page = (await client.get("/servers/acme-main", headers=post_as("luca"))).text
     assert 'data-tab="modules"' not in page and 'id="mods-dialog"' not in page

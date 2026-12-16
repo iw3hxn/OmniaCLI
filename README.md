@@ -5888,7 +5888,7 @@ as its arguments, never in a script's text:
 | `logs <service> --tail <N>` / `--since <time>` | the service's output, each line with its time (N 1 to 10000, the time UTC) |
 | `port <service> <port>` | where the machine publishes the container's port |
 | `version <odoo service>` | `odoo --version` |
-| `dump <odoo service> <db> [--no-filestore]` | `odoo db dump` into a file of the container, then to the output: to the output itself, Odoo 19 and 20 ignore `--no-filestore` (`odoo/cli/db.py`) |
+| `dump <odoo service> <db> [--no-filestore]` | Odoo 16 and later: `omniacli/odoo/stream_dump.py`, the zip of `odoo db dump` (`dump.sql` of `pg_dump --no-owner`, `manifest.json`, `filestore/`) written to the output as it is made, with nothing in the container: `odoo db dump` copies the filestore into a temporary folder and zips it into another before sending it, twice the filestore free on the instance's disk (16/12/2026: 45 GB of filestore failed with 75 GB free). Odoo 12 to 15: `legacy_db.py`; not known: `odoo db dump` into a file of the container, then to the output |
 | `load <odoo service> <db> [--neutralize]` | in a container of its own of the service (`run --rm`, which starts the database it depends on: the service may be stopped), the zip read from the input into a file, `odoo db load --force` |
 | `update <odoo service> <db>` | `click-odoo-update`: in a container of its own of the service (`run --rm --no-deps`), OmniaCLI's tools mounted read only; on a neutralized database the crons that were off are off again afterwards |
 | `update <odoo service> <db> --modules a,b` | `odoo -u a,b --stop-after-init --no-http` in the service's container, with the same care for the crons |

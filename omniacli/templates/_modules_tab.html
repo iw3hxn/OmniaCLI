@@ -152,6 +152,7 @@ dialog.mods-dialog { --dialog-w: 960px; }
     licenceHead: {{ _("Not free: install them only with their licence (bought from their author, or granted).") | tojson }},
     never: {{ _("The catalog of the OCA for Odoo {series} has not been read yet.") | tojson }},
     unreadable: {{ _("The catalog cannot be read: {error}") | tojson }},
+    searching: {{ _("Searching…") | tojson }},
     sourceError: {{ _("The catalog cannot be read from github.com ({error}): the one of {when} stays.") | tojson }},
     sourceNever: {{ _("The catalog cannot be read from github.com ({error}).") | tojson }},
     none: {{ _("No module of the OCA for Odoo {series} with \"{text}\". A module of another repository is added with + Add a repository.") | tojson }},
@@ -286,6 +287,9 @@ dialog.mods-dialog { --dialog-w: 960px; }
     $("mods-hint").hidden = !!text; $("mods-none").hidden = true; $("mods-more").hidden = true;
     if (!text) { list.replaceChildren(); return; }
     modsAbort = new AbortController();
+    // the instance's own modules are read from it: the first search takes seconds, said meanwhile (16/12/2026:
+    // an empty dialog read as «not found»)
+    list.replaceChildren(); $("mods-none").hidden = false; $("mods-none").textContent = M.searching;
     let data;
     try {
       data = await modsGet(`${api}/modules/catalog?q=${encodeURIComponent(text)}&role=${encodeURIComponent(modsRole)}&source=${encodeURIComponent(modsSource)}`, modsAbort.signal);
@@ -294,6 +298,7 @@ dialog.mods-dialog { --dialog-w: 960px; }
       $("mods-none").hidden = false; $("mods-none").textContent = fill(M.unreadable, {error: e.message});
       list.replaceChildren(); return;
     }
+    $("mods-none").hidden = true;
     list.replaceChildren(...data.modules.map(modsRow));
     if (!data.modules.length) { $("mods-none").hidden = false; $("mods-none").textContent = fill(modsSource === "oca" ? M.none : modsSource === "instance" ? M.noneInstance : M.noneAll, {series: data.series, text}); }
     if (data.total > data.modules.length) {

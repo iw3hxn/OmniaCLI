@@ -603,6 +603,9 @@ ODOO_DB_FROM = 16
 LEGACY_FROM = 12
 LEGACY_SCRIPT = Path(__file__).parent / "odoo" / "legacy_db.py"
 LEGACY = 'python3 -c "$OMNIACLI_LEGACY"'
+# Odoo 16 and later: the backup's zip to the output as it is made, without odoo db dump's copy of the filestore
+# in the container (odoo/stream_dump.py, its text in OMNIACLI_STREAM_DUMP)
+STREAM_DUMP_SCRIPT = Path(__file__).parent / "odoo" / "stream_dump.py"
 # the actions that depend on the Odoo of the image: the helper asks it (odoo_major) before them
 BY_VERSION = ("dump", "load", "neutralize", "verify")
 # in an Odoo container: the database connection its entrypoint makes (the
@@ -645,6 +648,7 @@ SCRIPTS = {
     # ignores --no-filestore (Odoo 19 and 20, cli/db.py)
     "dump": ODOO_DB + 'f="$(mktemp /tmp/omniacli-dump-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                       'odoo db dump "$1" "$f" >&2 && cat "$f"',
+    "stream-dump": ODOO_DB + 'exec python3 -c "$OMNIACLI_STREAM_DUMP" "$@"',
     "dump-no-filestore": ODOO_DB + 'f="$(mktemp /tmp/omniacli-dump-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                    'odoo db dump --no-filestore "$1" "$f" >&2 && cat "$f"',
     "load": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
@@ -1126,6 +1130,10 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
                 raise HelperError(f"Odoo {major} cannot dump a database without its filestore")
             return [_script(service(project, args[0]), "legacy-dump", _database(args[1]),
                             options=("-T", *legacy_env()))]
+        if major is not None and major >= ODOO_DB_FROM:
+            # the zip made while it goes out: no copy of the filestore, no zip, in the container (stream_dump.py)
+            return [_script(service(project, args[0]), "stream-dump", _database(args[1]), *args[2:],
+                            options=("-T", "-e", "OMNIACLI_STREAM_DUMP=" + STREAM_DUMP_SCRIPT.read_text(encoding="utf-8")))]
         script = "dump-no-filestore" if args[2:] else "dump"
         return [_script(service(project, args[0]), script, _database(args[1]))]
     if action == "load":

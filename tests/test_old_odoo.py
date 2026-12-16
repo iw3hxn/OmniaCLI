@@ -7,6 +7,7 @@ those versions lack (odoo db, odoo neutralize, a Python for click-odoo-update)
 done another way or refused with why."""
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -97,10 +98,17 @@ def test_an_odoo_before_16_dumps_loads_and_neutralizes_with_legacy_db(tmp_path, 
     assert 'python3 -c "$OMNIACLI_LEGACY" neutralize "$1"' in neutralize[-3]
     [verify] = composehelper.commands(project, "verify", ["odoo"], major)
     assert "OMNIACLI_LEGACY=" + legacy in verify and 'python3 -c "$OMNIACLI_LEGACY" drop "$d"' in verify[-2]
-    # Odoo 16 and later, or a major not known: odoo db, as before
-    for newer in (16, None):
+    # Odoo 16 and later: stream_dump.py, the zip made while it goes out; a major not known: odoo db, as before
+    stream = (ODOO / "stream_dump.py").read_text()
+    for newer in (16, 19):
         [dump] = composehelper.commands(project, "dump", ["odoo", "shop"], newer)
-        assert "OMNIACLI_LEGACY" not in " ".join(dump) and "odoo db dump" in dump[-3]
+        assert dump[:4] == ["exec", "-T", "-e", "OMNIACLI_STREAM_DUMP=" + stream]
+        assert dump[-2:] == ["sh", "shop"] and 'python3 -c "$OMNIACLI_STREAM_DUMP" "$@"' in dump[-3]
+        assert "odoo db dump" not in dump[-3] and "mktemp" not in dump[-3]
+    [dump] = composehelper.commands(project, "dump", ["odoo", "shop", "--no-filestore"], 19)
+    assert dump[-3:-1] == ["sh", "shop"] or dump[-2:] == ["shop", "--no-filestore"]
+    [dump] = composehelper.commands(project, "dump", ["odoo", "shop"], None)
+    assert "OMNIACLI" not in " ".join(dump) and "odoo db dump" in dump[-3]
 
 
 def test_an_odoo_before_12_is_refused(tmp_path, monkeypatch):
@@ -270,3 +278,100 @@ def test_a_password_never_starts_with_a_dash(monkeypatch):
     given = iter(["-starts-with-a-dash", "_fine-one"])
     monkeypatch.setattr(stacktemplates.secrets, "token_urlsafe", lambda n: next(given))
     assert stacktemplates.new_password() == "_fine-one"
+
+
+FAKE_ODOO = {
+    "odoo/__init__.py": """
+import os
+from . import tools, sql_db
+""",
+    "odoo/tools/__init__.py": """
+import os
+class _Config(dict):
+    def parse_config(self, args):
+        self["parsed"] = True
+    def filestore(self, name):
+        return os.path.join(os.environ["FAKE_DATA"], "filestore", name)
+config = _Config()
+""",
+    "odoo/tools/misc.py": """
+import os
+def find_pg_tool(name):
+    return os.environ["FAKE_PG_DUMP"]
+def exec_pg_environ():
+    return dict(os.environ)
+""",
+    "odoo/sql_db.py": """
+class _Cursor:
+    dbname = "shop"
+    def close(self):
+        pass
+class _Db:
+    def cursor(self):
+        return _Cursor()
+def db_connect(name):
+    return _Db()
+""",
+    "odoo/service/__init__.py": "",
+    "odoo/service/db.py": """
+def dump_db_manifest(cr):
+    print("this line must not reach the zip")
+    return {"odoo_dump": "1", "db_name": cr.dbname, "major_version": "19.0", "modules": {"base": "19.0.1.3"}}
+""",
+}
+
+
+@pytest.mark.parametrize("filestore", [True, False])
+def test_the_stream_dump_writes_odoos_zip_to_the_output_and_nothing_in_the_container(tmp_path, filestore):
+    """16/12/2026, allnow on 185-131-214-224: odoo db dump copied the 45 GB
+    filestore into the container's /tmp and zipped it there before sending
+    it, and the backup failed with 75 GB free. The zip of stream_dump.py is
+    Odoo's (dump.sql first, manifest.json, filestore/), goes to the output
+    as it is made, and nothing is written in the container's temporary folder."""
+    import subprocess
+    import sys
+    import zipfile
+
+    for name, text in FAKE_ODOO.items():
+        (tmp_path / "lib" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "lib" / name).write_text(text)
+    store = tmp_path / "data" / "filestore" / "shop"
+    (store / "ab").mkdir(parents=True)
+    (store / "ab" / "ab12").write_bytes(b"\xff\xd8 a photo" * 1000)
+    (store / "cd").mkdir()
+    (store / "cd" / "cd34").write_bytes(b"%PDF-1.7 a quote")
+    pg_dump = tmp_path / "pg_dump"
+    pg_dump.write_text("#!/bin/sh\n[ \"$1\" = --no-owner ] && [ \"$2\" = shop ] || exit 3\n"
+                       "echo 'CREATE TABLE ir_attachment (id int);'\necho 'COPY ir_attachment FROM stdin;'\n")
+    pg_dump.chmod(0o755)
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(tmp_path / "lib"), "FAKE_DATA": str(tmp_path / "data"),
+           "FAKE_PG_DUMP": str(pg_dump), "TMPDIR": str(tmp)}
+    args = ["shop"] + ([] if filestore else ["--no-filestore"])
+    done = subprocess.run([sys.executable, "-c", (ODOO / "stream_dump.py").read_text(), *args], env=env,
+                          capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr.decode()
+    out = tmp_path / "shop.zip"
+    out.write_bytes(done.stdout)
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+        assert names[:2] == ["dump.sql", "manifest.json"]
+        assert zf.read("dump.sql").startswith(b"CREATE TABLE ir_attachment")
+        assert json.loads(zf.read("manifest.json"))["db_name"] == "shop"
+        assert all(i.compress_type == zipfile.ZIP_DEFLATED for i in zf.infolist())
+        if filestore:
+            assert names[2:] == ["filestore/ab/ab12", "filestore/cd/cd34"]
+            assert zf.read("filestore/cd/cd34") == b"%PDF-1.7 a quote"
+        else:
+            assert names[2:] == []
+    assert b"this line must not reach the zip" in done.stderr
+    assert (b"with 2 files of its filestore" if filestore else b"without its filestore") in done.stderr
+    assert list(tmp.iterdir()) == []
+    # pg_dump that fails: an error, never a complete zip
+    pg_dump.write_text("#!/bin/sh\necho 'pg_dump: error: connection refused' >&2\nexit 1\n")
+    done = subprocess.run([sys.executable, "-c", (ODOO / "stream_dump.py").read_text(), "shop"], env=env,
+                          capture_output=True, check=False)
+    assert done.returncode != 0 and b"pg_dump of shop ended with exit code 1" in done.stderr
+    out.write_bytes(done.stdout)
+    assert not zipfile.is_zipfile(out)
