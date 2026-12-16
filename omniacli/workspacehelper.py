@@ -913,14 +913,40 @@ def limits(name: str, cpus: str, memory_gb: str) -> dict:
     return {"workspace": name, "slice": unit, "cpus": cores, "memory_gb": memory}
 
 
+# root writes it (the package's configuration): OMNIACLI_USER, the user the service runs as
+PACKAGE_DEFAULTS = Path("/etc/default/omniacli")
+
+
+def service_user(defaults: Path | None = None) -> str:
+    """The user the OmniaCLI service runs as: OMNIACLI_USER of the package's
+    configuration, else the package's own user, omniacli."""
+    try:
+        for line in (defaults or PACKAGE_DEFAULTS).read_text(encoding="utf-8").splitlines():
+            found = re.fullmatch(r"\s*OMNIACLI_USER=[\"']?([a-z_][a-z0-9_-]*)[\"']?\s*", line)
+            if found:
+                return found[1]
+    except OSError:
+        pass
+    return "omniacli"
+
+
 def _close_mount(mount: Path) -> None:
-    """The disk's top: nobody but root and the group of the user OmniaCLI runs
-    as gets in, so no user of this machine reads a configuration or a
-    filestore. Run by hand as root there is no such user: left as it is."""
-    _, uid, _ = caller()
-    if uid != 0:
-        os.chown(mount, 0, pwd.getpwuid(uid).pw_gid)
-        os.chmod(mount, 0o750)
+    """The disk's top: nobody but root and the group of the user the OmniaCLI
+    service runs as gets in, so no user of this machine reads a configuration
+    or a filestore. That user, not whoever called sudo: a helper run by hand
+    from another account (Carlo's agent, 15/12/2026, from aimind) gave the
+    top to that account's group, and the panel no longer read the
+    repositories («… does not exist»). Without that user on the machine,
+    the caller's group; run by hand as root there, left as it is."""
+    try:
+        gid = pwd.getpwnam(service_user()).pw_gid
+    except KeyError:
+        _, uid, _ = caller()
+        if uid == 0:
+            return
+        gid = pwd.getpwuid(uid).pw_gid
+    os.chown(mount, 0, gid)
+    os.chmod(mount, 0o750)
 
 
 def _harden_mount(mount: Path) -> None:

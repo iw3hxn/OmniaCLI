@@ -244,3 +244,39 @@ def test_a_bind_of_the_same_file_system_is_a_mount(monkeypatch, tmp_path):
     assert workspacehelper._is_mount(Path("/var/lib/omniacli-storage/srv-a-1"))
     assert workspacehelper._is_mount(Path("/var/lib/omniacli-storage/with space"))
     assert not workspacehelper._is_mount(Path("/var/lib/omniacli-storage/srv-b-2"))
+
+
+def test_the_disk_top_goes_to_the_service_group_whoever_ran_the_helper(monkeypatch, tmp_path):
+    """15/12/2026: the helper run by hand with sudo from aimind gave the disk's
+    top to aimind's group, and the panel (omniacli) read every repository as
+    «does not exist». The top is root's and the service user's group, with
+    OMNIACLI_USER of the package's configuration when set."""
+    import pwd
+    from types import SimpleNamespace
+
+    users = {"omniacli": 997, "dev": 1000, "aimind": 1001}
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: SimpleNamespace(pw_gid=users[n]))
+    monkeypatch.setattr(pwd, "getpwuid", lambda u: SimpleNamespace(pw_gid=u))
+    done = []
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: done.append((uid, gid)))
+    monkeypatch.setattr(os, "chmod", lambda path, mode: done.append(oct(mode)))
+    defaults = tmp_path / "omniacli"
+    monkeypatch.setattr(workspacehelper, "PACKAGE_DEFAULTS", defaults)
+    monkeypatch.setattr(workspacehelper, "caller", lambda: ("aimind", 1001, [1001]))
+    # no configuration: the package's own user, not who called sudo
+    workspacehelper._close_mount(tmp_path)
+    assert done == [(0, 997), "0o750"]
+    # the service run as another user
+    defaults.write_text('OMNIACLI_PORT=8090\nOMNIACLI_USER="dev"\n')
+    done.clear()
+    workspacehelper._close_mount(tmp_path)
+    assert done == [(0, 1000), "0o750"]
+    # that user is not on the machine: the caller's group; root by hand: left as it is
+    defaults.write_text("OMNIACLI_USER=gone\n")
+    done.clear()
+    workspacehelper._close_mount(tmp_path)
+    assert done == [(0, 1001), "0o750"]
+    monkeypatch.setattr(workspacehelper, "caller", lambda: ("root", 0, [0]))
+    done.clear()
+    workspacehelper._close_mount(tmp_path)
+    assert done == []
