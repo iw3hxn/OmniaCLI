@@ -74,9 +74,13 @@ def test_srv04_acc06_every_error_box_is_an_alert():
               for tag in ERROR_BOX.findall(path.read_text(encoding="utf-8"))
               if re.search(r'class="[^"]*\b(?:banner|error)\b', tag) and 'role="alert"' not in tag]
     assert not silent, "\n".join(silent)
-    for name in ("server_form.html", "users.html", "links.html", "account.html", "workspace.html", "workspaces.html", "options.html"):
+    for name in ("server_form.html", "users.html", "links.html", "_password_form.html", "workspace.html", "workspaces.html",
+                 "options.html"):
         assert re.search(r'<div id="error" class="banner" role="alert"', template(name)), name
-    assert '<div id="done" class="banner ok" role="status" hidden>' in template("account.html")
+    assert '<div id="done" class="banner ok" role="status" hidden>' in template("_password_form.html")
+    # the form of the password, of both Account pages
+    for name in ("account.html", "remote_account.html"):
+        assert '{% include "_password_form.html" %}' in template(name), name
 
 
 def test_shl03_the_options_say_their_outcome_where_it_is_seen():
@@ -197,7 +201,7 @@ async def test_acc_the_workspace_form(client):
 
 # ACC-05: that the two new passwords match was said only at the submit, in the banner at the top
 def test_acc05_the_second_password_says_it_differs_under_itself():
-    account = template("account.html")
+    account = template("_password_form.html")
     assert 'again.addEventListener("blur", () => { if (again.value && differ()) omniaFieldError(again, DIFFER, false); });' in account
     assert "if (differ()) { omniaFieldError(again, DIFFER); return; }" in account
     invite = template("invite.html")

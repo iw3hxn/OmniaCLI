@@ -192,8 +192,8 @@ PAGES = (
           "credentials", "destinations_count", "instances_left"), needs_agent_api=4),
     Page("users", r"users", "users.html",
          ("users", "links", "tokens", "api_base", "server_names", "grants", "oauth_reach", "users_file", "roles",
-          "user_roles", "min_password", "can_mail", "portal_url", "portal_settable", "invitation_hours", "link_names",
-          "staff_panel", "sandbox_limits", "sandboxes", "link_users", "links_of"),
+          "user_roles", "min_password", "can_mail", "portal_url", "portal_settable", "central_portal",
+          "invitation_hours", "link_names", "staff_panel", "sandbox_limits", "sandboxes", "link_users", "links_of"),
          needs_agent_api=4),
     Page("pullers", r"pullers", "pullers.html",
          ("pullers", "links", "pullers_file", "keep_hours", "max_file_mib", "now", "publications", "publications_file",
@@ -201,7 +201,7 @@ PAGES = (
     Page("server_form", rf"config/new|config/(?P<name>{_SEGMENT})/(?P<form>edit|clone)", "server_form.html",
          ("title", "model"), needs_agent_api=4),
     Page("options", r"options", "options.html",
-         ("portal_url", "portal_refused", "options", "options_file", "machine", "font_sizes", "idle_hours",
+         ("portal_url", "central_portal", "portal_refused", "options", "options_file", "machine", "font_sizes", "idle_hours",
           "retention_limits", "syslog_protocols", "metrics", "minutes_limits", "after_limits", "every_limits",
           "webhooks", "machine_logo", "sandbox_limits", "sandboxes_on"), needs_agent_api=4),
 )
@@ -764,8 +764,8 @@ _NAMES_AT = {
 # elsewhere (http or https with a host); the address of the destinations page's requests is checked apart
 _ELSEWHERE_AT = {
     "links": ("links[].url",),
-    "users": ("portal_url",),
-    "options": ("portal_url",),
+    "users": ("portal_url", "central_portal.url"),
+    "options": ("portal_url", "central_portal.url"),
 }
 # the logo of a machine's panel (Options › Whitelabel), drawn under its prefix: its route and the word of its version
 _LOGO = re.compile(r"/brand/logo\?v=[A-Za-z0-9._-]*")

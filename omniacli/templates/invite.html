@@ -112,6 +112,8 @@ body { background-image: none; justify-content: center; }
   {% elif state == "used" %}
   <p class="note" role="alert">{{ _("This invitation was used on {date}: log in with your name and password.", date=used) }}</p>
   <a class="button" href="/login" title="{{ _('Opens the login page') }}">{{ _("Log in") }}</a>
+  {% elif state == "later" %}
+  <p class="note" role="alert">{{ _("This invitation cannot be checked now: open the link again in a few minutes.") }}</p>
   {% else %}
   <p class="note" role="alert">{{ _("This link is not valid: it was revoked, replaced by a newer one or used already. Ask who invited you.") }}</p>
   <a class="button" href="/login" title="{{ _('Opens the login page') }}">{{ _("Log in") }}</a>

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ssl
 
 import httpx
@@ -54,6 +55,12 @@ class LinkClients:
         self._clients = {}
 
 
+# where the people of this panel reach it (https://<name>, "" for none), known while it serves a request: the machine of
+# a link whose people log in on this panel (AD-018) puts it in the invitations it makes and says it on its Users page
+CENTRAL_HEADER = "X-OmniaCLI-Central"
+CENTRAL: contextvars.ContextVar[str] = contextvars.ContextVar("omnia_central_address", default="")
+
+
 def link_headers(link: LinkTarget, user: str, role: str) -> dict[str, str]:
     """What the other instance needs: the link token, the path its pages are
     served under here, who acts and the most that user may do here."""
@@ -68,6 +75,8 @@ def link_headers(link: LinkTarget, user: str, role: str) -> dict[str, str]:
     # the zone of the person who reads, for the texts the other machine writes with a moment in them (clock.py)
     if clock.viewer():
         headers[clock.VIEWER_HEADER] = clock.viewer()
+    if CENTRAL.get():
+        headers[CENTRAL_HEADER] = CENTRAL.get()
     return headers
 
 

@@ -101,6 +101,9 @@ Dettagli e prove: README, *The two names of the central panel*, e AD-018, «Com'
   - attraverso un link vince il portale della macchina collegata: lei conosce la sua impostazione, risponde
     con `portal: true`, e l'OmniaCLI centrale tiene il suo link invece di rifarlo con il proprio
     `X-OmniaCLI-Address`. Un OmniaCLI collegato di prima non dice `portal`, e resta tutto come prima.
+  - se il workspace è servito da un pannello centrale (AD-018, fetta 2) vince il centrale, dove la persona entra:
+    `https://<centrale>/invite/<workspace>.<token>`. La macchina tiene l'invito e imposta la password, il centrale
+    le passa il modulo.
 - **Indirizzo MCP del workspace**, **deploy on push** senza nome dell'istanza e **pagina Aiuto**: usano il
   portale quando c'è (`public_base`).
 - L'URL di upload di `upload_backup` resta quello da cui il client MCP ha chiamato: è già il suo.

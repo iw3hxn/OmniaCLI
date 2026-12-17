@@ -1563,7 +1563,19 @@ by default, link by link, and **Stop serving them here…** switches it off.
   none while a second step is asked, is told so and logs in on the machine as
   before; single sign-on stays the machine's until the workspace moves. Its
   sessions here are this panel's (`remote-sessions.json`, 600), apart from the
-  staff's; its Account here is read only until its machine passes (below).
+  staff's.
+- **Its password** is changed on its Account here: the machine checks the
+  current one and keeps the new one (`POST /api/identity/v1/password`, the
+  central panel's link only, in the window of its failed logins), then its
+  other sessions end. Its second step and its passkeys are changed on the
+  machine until it passes (below).
+- **Its invitation** opens here, `https://<this panel>/invite/<workspace>.<token>`,
+  whoever makes it (this panel's Users page, the machine's pages): the machine
+  keeps it and sets the password (`POST /api/identity/v1/invitation`), then the
+  person is logged in here. The machine learns this panel's https address from
+  the link's requests (`X-OmniaCLI-Central`), and its Users page and Options
+  say where those people log in instead of «no address yet». An older machine
+  hands out its own link as before: update it.
 - **The machine's own records decide.** For a workspace whose people this
   panel serves, the machine checks every scope against what it has now: the
   person still a member, with no more than its role and its custom role there;

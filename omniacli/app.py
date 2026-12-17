@@ -169,7 +169,7 @@ from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, Ser
                          needs_vector, neutralized_copy, restore_fetched, restored_copy,
                          vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
-from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
+from .links import CENTRAL, CENTRAL_HEADER, LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
 from . import logtail
 from .logtail import read_since
@@ -1165,6 +1165,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         has an address, else the address of this request."""
         return portal_url() or str(request.base_url).rstrip("/")
 
+    def central_address(request: Request, workspace: str) -> str:
+        """Where the people of a workspace of this machine log in when a central panel serves them (AD-018): the
+        address that panel says with this request, when it comes through its link, else the one it gave when it was
+        switched on; "" for a workspace not served, or for a panel with no https address."""
+        entry = central_homes.all().get(workspace)
+        if entry is None:
+            return ""
+        me = getattr(request.state, "user", None)
+        said = request.headers.get(CENTRAL_HEADER, "")
+        if me is not None and me.kind == "link" and me.name == entry["link"] and CENTRAL_PORTAL.fullmatch(said):
+            return said
+        return next((str(entry[k]) for k in ("portal", "address")
+                     if CENTRAL_PORTAL.fullmatch(str(entry.get(k) or ""))), "")
+
+    def central_portal(request: Request) -> dict | None:
+        """What the Users page and the Options say of the customers a central panel serves: the workspaces, where
+        their people log in ("" when not known), and the workspaces with people that it does not serve."""
+        served = sorted(w for w in central_homes.all() if w in settings.workspaces)
+        if not served:
+            return None
+        return {"url": next((a for a in (central_address(request, w) for w in served) if a), ""),
+                "workspaces": served,
+                "others": sorted(w for w, o in settings.workspaces.items() if o.members and w not in served)}
+
     # --- OAuth's addresses (oauth.py): the authorization server is this OmniaCLI, at the address its
     # clients reach (public_base), and the resource is its MCP URL there, exactly as the person enters it
     # (the portal's also on the staff's panel's name, AD-018 §18.4.6: the address a customer is given)
@@ -1563,6 +1587,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return user
             if user.kind == "user" and path in PASSED_ACCOUNT_ROUTES and identity_store.passed(user.remote) is not None:
                 # its machine passed (AD-018 slice 5): its account is changed here (passed_account)
+                return user
+            if user.kind == "user" and path == "/api/account/password":
+                # its password, checked and kept by its machine (remote_password)
                 return user
             if user.kind == "user" and path in WORKSPACE_ROUTES and (path or "").startswith("/api/account/") \
                     or path == "/api/oauth/grants/revoke":
@@ -3476,6 +3503,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 cookies = "; ".join(v.decode("latin-1") for k, v in scope.get("headers") or [] if k == b"cookie")
                 said = unquote_plus(cookie_parser(cookies).get(clock.COOKIE, ""))
             marks = (clock.HERE.set(zone), clock.VIEWER.set(said if clock.is_zone(said) else ""))
+            # where the people reach this panel (links.CENTRAL): its portal, else the https address of this request
+            here = public_base(Request(scope)) if scope["type"] == "http" else portal_url()
+            central = CENTRAL.set(here if CENTRAL_PORTAL.fullmatch(here) else "")
             name = clock.HEADER.lower().encode()
 
             async def sending(message):
@@ -3489,6 +3519,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             finally:
                 clock.HERE.reset(marks[0])
                 clock.VIEWER.reset(marks[1])
+                CENTRAL.reset(central)
 
     app.add_middleware(ZoneScope)
 
@@ -12867,6 +12898,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "can_mail": bool(settings.options.smtp_host),
             # where the customers log in (docs/portale-clienti.md)
             "portal_url": portal_url(), "portal_settable": bool(settings.storage_roots),
+            # the customers a central panel serves log in there (AD-018): no portal is missing for them
+            "central_portal": central_portal(request),
             "invitation_hours": INVITATION_HOURS,
             "link_names": sorted(settings.link_targets),
         }
@@ -13270,6 +13303,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           f"{'sent again' if again else 'made'} for {name}, valid until {moment(made.expires, False)}",
                           workspace=workspace)
         path = f"/invite/{token}"
+        # a person whose workspace a central panel serves opens it there, where it logs in: the workspace in the link
+        # says to that panel which machine to ask (invitation_remote)
+        served = next((w for w in ([workspace] if workspace else sorted(settings.workspaces))
+                       if w in settings.workspaces and name in settings.workspaces[w].members
+                       and central_address(request, w)), "")
+        if served:
+            path = f"/invite/{served}.{token}"
+            return {"invite_path": path, "invite_url": central_address(request, served) + path,
+                    "expires": moment(made.expires), "portal": True}
         base = str(request.base_url)
         # the customers' portal, where the person will log in: for a user of
         # the machine only when Options let them in there
@@ -13488,12 +13530,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # no-referrer: the browser would send the form with Origin null, refused as cross-site
             status_code=code, headers={"Cache-Control": "no-store"})
 
-    async def invitation_page(request: Request):
-        """/invite/<token>: the page of an invitation (GET), where the person
-        sets its password (POST) and is logged in. A link used, expired,
-        revoked or sent again says so."""
-        token = request.path_params["token"]
-        ip = request.client.host if request.client else ""
+    def invitation_found(token: str) -> tuple[Invitation | None, str]:
+        """(the invitation of token, its state: pending, used, expired or unknown)."""
         found = invitation_by_token(token)
         state = found.state(time.time()) if found else "unknown"
         if found is not None and state == "pending" and found.name not in settings.web.users:
@@ -13501,6 +13539,93 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if found is not None and state == "pending" and (frozen_of(found.workspace) or frozen_person(found.name)):
             # its workspace passes to the central panel (AD-018 slice 5): an invitation is sent again from there
             state = "unknown"
+        return found, state
+
+    async def invitation_accept(token: str, found: Invitation, hashed: str, ip: str) -> str:
+        """The password (its hash) of the person of an invitation, which is then used: "" done, gone (revoked or
+        sent again while the password was hashed) or failed (the users file not written)."""
+        async with access_lock:
+            if invitation_by_token(token) is not found or found.used or found.name not in settings.web.users:
+                return "gone"
+            web = web_copy()
+            web.users[found.name] = hashed
+            if await store_access(web):
+                return "failed"
+            used = dataclasses.replace(found, used=time.time())
+            await store_invitations([used if i is found else i for i in invitations])
+        access_log.record("invitation", "user", found.name, ip, f"accepted: {found.name} set its password",
+                          role=settings.user_role(found.name), workspace=found.workspace)
+        return ""
+
+    async def invitation_remote(request: Request, workspace: str, token: str):
+        """/invite/<workspace>.<token>: the invitation of a person of a workspace this panel serves for a linked
+        machine (AD-018), kept and checked by that machine (POST /api/identity/v1/invitation). Its password set, the
+        person logs in here as with its form. A workspace not served is said as a link that is not valid, and so are
+        too many of them from one address."""
+        ip = request.client.host if request.client else ""
+        name = next((n for n, h in workspace_homes.all().items() if workspace in (h.get("workspaces") or ())), "")
+        link = settings.link_targets.get(name) if name and identity_store.passed(name) is None else None
+
+        def page(state: str, data: dict | None = None, error: str = "", code: int = 200):
+            data = data or {}
+            shown = Invitation(str(data.get("name") or ""), "", 0.0, number(data.get("expires")), "", workspace,
+                               number(data.get("used"))) if data else None
+            return invite_page(request, state, shown, error, code)
+
+        def number(value) -> float:
+            return float(value) if isinstance(value, (int, float)) and 0 <= value < 1e11 else 0.0
+
+        async def ask(body: dict) -> dict | None:
+            try:
+                resp = await asyncio.wait_for(link_clients.client(link).post(
+                    identityimport.API + "/invitation", json={"token": token, **body}, timeout=REMOTE_LOGIN_TIMEOUT,
+                    headers={**link_headers(link, "invitation", "admin"), "Accept": "application/json"}),
+                    REMOTE_LOGIN_TIMEOUT)
+                data = resp.json() if resp.status_code == 200 else None
+            except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+                return None
+            return data if isinstance(data, dict) and data.get("state") in (
+                "pending", "used", "expired", "unknown", "accepted") else None
+
+        if link is None or not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", token) or limiter.wait(ip, f"invite:{workspace}"):
+            return page("unknown", code=410)
+        if request.method == "GET":
+            data = await ask({})
+        else:
+            if not _same_origin(request):
+                return HTMLResponse("Cross-site form refused", status_code=403)
+            form = parse_qs((await request.body()).decode("utf-8", "replace"))
+            password, again = (form.get("password") or [""])[0], (form.get("again") or [""])[0]
+            wrong = (f"The password needs at least {_MIN_PASSWORD} characters" if len(password) < _MIN_PASSWORD else
+                     "The two passwords are not the same" if password != again else "")
+            data = await ask({} if wrong else {"password": password})
+            if wrong and data is not None and data["state"] == "pending":
+                return page("pending", data, wrong, 400)
+        if data is None:
+            return page("later", code=503)
+        if data["state"] == "unknown":
+            limiter.failed(ip, f"invite:{workspace}")
+        if data["state"] != "accepted":
+            return page(data["state"], data, str(data.get("error") or "")[:200],
+                        410 if data["state"] != "pending" else 400 if data.get("error") else 200)
+        # made after the import of its workspace, or with no password in it: read again, then its login as any other
+        await identity_refresh(name, f"the invitation of {str(data.get('name') or '')[:64]}")
+        person = next((p for p in serving().people.values() if p.link == name and p.there == data.get("name")), None)
+        if person is None:
+            return RedirectResponse("/login", status.HTTP_303_SEE_OTHER)
+        return await remote_login(request, person, password, "/", ip)
+
+    async def invitation_page(request: Request):
+        """/invite/<token>: the page of an invitation (GET), where the person
+        sets its password (POST) and is logged in. A link used, expired,
+        revoked or sent again says so. <workspace>.<token>: of a workspace
+        whose people log in on a central panel; here too, on the machine that
+        made it."""
+        workspace, _, token = request.path_params["token"].rpartition(".")
+        ip = request.client.host if request.client else ""
+        if workspace and workspace not in settings.workspaces:
+            return await invitation_remote(request, workspace, token)
+        found, state = invitation_found(token)
         if request.method == "GET" or state != "pending":
             if request.method == "POST":
                 access_log.record("failed", "user", found.name if found else "", ip, f"invitation: {state}")
@@ -13513,21 +13638,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return invite_page(request, state, found, f"The password needs at least {_MIN_PASSWORD} characters", 400)
         if password != again:
             return invite_page(request, state, found, "The two passwords are not the same", 400)
-        hashed = await asyncio.to_thread(hash_password, password)
-        async with access_lock:
-            # again: revoked or sent again while the password was hashed
-            if invitation_by_token(token) is not found or found.used or found.name not in settings.web.users:
-                return invite_page(request, "unknown", None, code=410)
-            web = web_copy()
-            web.users[found.name] = hashed
-            refused = await store_access(web)
-            if refused:
-                return invite_page(request, state, found, "The password could not be saved: try again", 500)
-            used = dataclasses.replace(found, used=time.time())
-            await store_invitations([used if i is found else i for i in invitations])
+        why = await invitation_accept(token, found, await asyncio.to_thread(hash_password, password), ip)
+        if why == "gone":
+            return invite_page(request, "unknown", None, code=410)
+        if why:
+            return invite_page(request, state, found, "The password could not be saved: try again", 500)
         name = found.name
-        access_log.record("invitation", "user", name, ip, f"accepted: {name} set its password",
-                          role=settings.user_role(name), workspace=found.workspace)
         if needs_second_step(request, name):
             # its two-step verification first, set up now when it must
             return to_second_step(request, name, "/", "invitation")
@@ -16503,7 +16619,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         options = settings.options
         shown = {name: getattr(options, name) for name in OPTIONS_SHOWN}
         shown.update(monitor_notify=notices_shown(options.monitor_notify), smtp_password_set=bool(options.smtp_password))
-        return {"portal_url": portal_url(), "portal_refused": portal_refusal(me),
+        return {"portal_url": portal_url(), "central_portal": central_portal(request),
+                "portal_refused": portal_refusal(me),
                 "options": shown, "options_file": settings.options_file, "machine": settings.machine,
                 "font_sizes": SHELL_FONT_SIZES, "idle_hours": TUNNEL_IDLE_HOURS,
                 "retention_limits": AUDIT_RETENTION_LIMITS, "syslog_protocols": SYSLOG_PROTOCOLS,
@@ -19830,10 +19947,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not isinstance(wanted, list) or not all(isinstance(w, str) for w in wanted) or len(wanted) > 1000:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "workspaces: a list of the names of workspaces")
         # the central panel's portal (AD-018 slice 4): where GitHub calls the webhooks of an instance with no name
-        central_portal = payload.get("portal") or ""
-        if not isinstance(central_portal, str) or (central_portal and not CENTRAL_PORTAL.fullmatch(central_portal)):
+        portal = payload.get("portal") or ""
+        if not isinstance(portal, str) or (portal and not CENTRAL_PORTAL.fullmatch(portal)):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "portal: the address of the central panel's portal, "
                                                              "https://<name>")
+        # where its people log in: its portal, or the https address it is reached at (never a webhook's address)
+        address = request.headers.get(CENTRAL_HEADER, "")
+        address = {"address": address} if CENTRAL_PORTAL.fullmatch(address) else {}
         wanted = sorted(set(wanted)) if on else []
         before = {w: (e.get("link"), e.get("portal") or "") for w, e in central_homes.all().items()}
         for ws in wanted:
@@ -19852,11 +19972,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         for ws in wanted:
             entry = central_homes.all().get(ws)
             if entry is None or entry.get("link") != me.name:
-                central_homes.put(ws, {"link": me.name, "at": now, "by": me.on_behalf or me.name,
-                                       **({"portal": central_portal} if central_portal else {})})
-            elif (entry.get("portal") or "") != central_portal:
-                central_homes.put(ws, {**{k: v for k, v in entry.items() if k != "portal"},
-                                       **({"portal": central_portal} if central_portal else {})})
+                central_homes.put(ws, {"link": me.name, "at": now, "by": me.on_behalf or me.name, **address,
+                                       **({"portal": portal} if portal else {})})
+            elif (entry.get("portal") or "") != portal or (address and entry.get("address") != address["address"]):
+                central_homes.put(ws, {**{k: v for k, v in entry.items() if k != "portal"}, **address,
+                                       **({"portal": portal} if portal else {})})
         served = sorted(w for w, e in central_homes.all().items() if e.get("link") == me.name)
         access_log.record("action", "link", me.name, request.client.host if request.client else "",
                           (f"the people of {', '.join(served) or 'no workspace'} served by the central panel of this "
@@ -20185,6 +20305,78 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         limiter.succeeded(key, person)
         return answer(f"passkey «{mine[1].get('name')}»") if second else answer(
             first=f"passkey «{mine[1].get('name')}», without password")
+
+    def served_member(me: Principal, person: str) -> bool:
+        """Whether person is a user of workspaces, member of one whose people this link's panel serves here."""
+        return person in settings.users and settings.user_role(person) == WORKSPACE_ROLE and any(
+            e.get("link") == me.name and w in settings.workspaces and person in settings.workspaces[w].members
+            for w, e in central_homes.all().items())
+
+    @app.post(identityimport.API + "/invitation")
+    async def identity_invitation(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """An invitation opened on the central panel that serves the person's workspace (AD-018): its state and the
+        person's name; with a password, the person's from now (state accepted) and the invitation used, with the rules
+        of its page here. Of a person this link does not serve: unknown, as no invitation. That link only."""
+        identity_link_only(me)
+        token, password = str(payload.get("token") or "")[:200], payload.get("password")
+        ip = request.client.host if request.client else ""
+        found, state = invitation_found(token)
+        if found is None or state == "unknown" or not served_member(me, found.name):
+            access_log.record("failed", "link", me.name, ip, "invitation through the central panel: unknown")
+            return {"state": "unknown"}
+        said = {"state": state, "name": found.name, "expires": found.expires, "used": found.used}
+        if state != "pending" or password is None:
+            return said
+        if not isinstance(password, str) or len(password) < _MIN_PASSWORD:
+            return {**said, "error": f"The password needs at least {_MIN_PASSWORD} characters"}
+        why = await invitation_accept(token, found, await asyncio.to_thread(hash_password, password), ip)
+        if why:
+            return {"state": "unknown"} if why == "gone" else {
+                **said, "error": "The password could not be saved: try again"}
+        return {**said, "state": "accepted"}
+
+    @app.post(identityimport.API + "/password")
+    async def identity_password(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """The password of a person of a workspace the central panel of this link serves (AD-018), changed by the
+        person on its Account there: the current one checked here, where its identity lives, in the window of its
+        failed logins. Its sessions here end. The central panel's link only; in the access log either way."""
+        identity_link_only(me)
+        person = str(payload.get("person") or "")[:64]
+        current, password = str(payload.get("current") or ""), str(payload.get("password") or "")
+        ip = request.client.host if request.client else ""
+
+        def said(ok: bool, what: str) -> None:
+            access_log.record("action" if ok else "failed", "link", me.name, ip,
+                              f"{person} through the central panel: {what}"[:300], on_behalf=person)
+
+        if not served_member(me, person) or person in settings.fixed.users:
+            said(False, "password not changed: not of the workspaces served")
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a user of the workspaces served")
+        if frozen_person(person):
+            return frozen_refused(frozen_person(person))
+        key = f"central:{me.name}:{person}"
+        wait = limiter.wait(key, person)
+        if wait:
+            said(False, f"password not changed: too many failed tries, wait {wait} s")
+            return refuse(f"Too many failed tries: wait {wait} s", status.HTTP_429_TOO_MANY_REQUESTS)
+        if not await asyncio.to_thread(verify_password, current, settings.users.get(person, "")):
+            limiter.failed(key, person)
+            said(False, "password not changed: the current one is wrong")
+            return refuse("The current password is wrong")
+        if len(password) < _MIN_PASSWORD:
+            return refuse(f"The password needs at least {_MIN_PASSWORD} characters")
+        hashed = await asyncio.to_thread(hash_password, password)
+        async with access_lock:
+            if person not in settings.web.users:
+                return refuse(f"No user {person}", status.HTTP_404_NOT_FOUND)
+            web = web_copy()
+            web.users[person] = hashed
+            refused = await store_access(web)
+            if refused:
+                return refused
+        limiter.succeeded(key, person)
+        said(True, "password changed (Account)")
+        return {"ok": True}
 
     @app.post(identityimport.API + "/login")
     async def identity_login(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
@@ -24133,6 +24325,46 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # its record of the import (identityimport.Store.mutate: each change marked, carried back by «Back to the
     # machine»), changed as an account of this panel is (the same rules, the same answers)
 
+    async def remote_password(request: Request, me: Principal, payload: dict):
+        """The password of a person served here for a linked machine (AD-018 slice 2), changed on that machine, where
+        its identity lives until it passes (POST /api/identity/v1/password); then its sessions here end, but this
+        browser's. Never kept nor logged here."""
+        person, link = serving().people.get(me.name), settings.link_targets.get(me.remote)
+        if person is None or link is None or person.link != me.remote:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login required", headers={_LOGIN_HEADER: "required"})
+        ip = request.client.host if request.client else ""
+        spaces = [w for w, _ in person.workspaces]
+        down = "Your password cannot be changed now: try again in a few minutes"
+        try:
+            resp = await asyncio.wait_for(link_clients.client(link).post(
+                identityimport.API + "/password", timeout=REMOTE_LOGIN_TIMEOUT,
+                json={"person": person.there, "current": str(payload.get("current") or ""),
+                      "password": str(payload.get("password") or "")},
+                headers={**link_headers(link, person.name, "admin"), "Accept": "application/json"}),
+                REMOTE_LOGIN_TIMEOUT)
+            data = resp.json()
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+            return refuse(down, status.HTTP_502_BAD_GATEWAY)
+        if resp.status_code in (404, 405):
+            # its OmniaCLI is older than this page
+            return refuse(REMOTE_ACCOUNT_LATER, status.HTTP_409_CONFLICT)
+        if resp.status_code != 200 or not isinstance(data, dict) or data.get("ok") is not True:
+            access_log.record("failed", "user", me.name, ip, "password not changed (Account)", via=me.remote,
+                              workspaces=spaces)
+            why = data.get("error") if isinstance(data, dict) else None
+            return refuse(str(why)[:200] if why and 400 <= resp.status_code < 500 else down,
+                          resp.status_code if 400 <= resp.status_code < 500 else status.HTTP_502_BAD_GATEWAY)
+        access_log.record("action", "user", me.name, ip, "password changed (Account)", role=WORKSPACE_ROLE,
+                          via=me.remote, workspaces=spaces)
+        await identity_refresh(me.remote, f"the password of {me.name}")
+        # the new password ends every session of the person: a new one for this browser
+        remote_sessions.drop_user(me.name)
+        response = JSONResponse({"ok": True})
+        fresh = serving().people.get(me.name)
+        if fresh is not None:
+            open_remote_session(request, response, fresh, "password")
+        return response
+
     def passed_entry(me: Principal) -> remotehome.Person:
         person = serving().people.get(me.name)
         if person is None or person.link != me.remote or identity_store.passed(me.remote) is None:
@@ -24591,6 +24823,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/account/password")
     async def account_password(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
         password_user(me)
+        if me.remote and identity_store.passed(me.remote) is None:
+            return await remote_password(request, me, payload)
         if me.remote:
             # a person whose machine passed to this panel (AD-018 slice 5): its identity lives here
             return await passed_account("password", request, me, payload)

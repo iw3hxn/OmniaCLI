@@ -36,8 +36,9 @@
   </div>
 </div>
 {% if portal_url %}<div class="banner info" id="portal-where">{{ _("The customers log in at") }} <a class="mono" href="{{ portal_url }}" target="_blank" rel="noopener">{{ portal_url }}</a>: {{ _("the invitations of the users of the workspaces carry this address.") }}</div>
-{% elif portal_settable %}<div class="banner" id="portal-where">{{ _("The customers' portal has no address yet: the customers cannot log in from the internet, and their invitations carry the address you see now.") }}
-  <a href="{{ prefix }}/options#portal-address-panel" title="{{ _('Opens the Options, where the administrators of the machine give the portal its address') }}">{{ _("Give it an address in Options") }}</a></div>{% endif %}
+{% else %}{% if central_portal %}<div class="banner info" id="central-where">{% if central_portal.url %}{{ _("The people of {workspaces} log in at", workspaces=central_portal.workspaces | join(", ")) }} <a class="mono" href="{{ central_portal.url }}" target="_blank" rel="noopener">{{ central_portal.url }}</a>: {{ _("their invitations carry this address.") }}{% else %}{{ _("The people of {workspaces} log in on the central panel this machine is linked to.", workspaces=central_portal.workspaces | join(", ")) }}{% endif %}</div>{% endif %}
+{% if portal_settable and (not central_portal or central_portal.others) %}<div class="banner" id="portal-where">{{ _("The customers' portal has no address yet: the customers cannot log in from the internet, and their invitations carry the address you see now.") }}
+  <a href="{{ prefix }}/options#portal-address-panel" title="{{ _('Opens the Options, where the administrators of the machine give the portal its address') }}">{{ _("Give it an address in Options") }}</a></div>{% endif %}{% endif %}
 <div id="error" class="banner" role="alert" hidden></div>
 <nav class="tabs" role="tablist" aria-label="{{ _('Who gets in') }}">
   <button type="button" role="tab" data-tab="people" aria-selected="true" title="{{ _('The people who log in here with a name and a password') }}">{{ _("People") }} ({{ users | length }})</button>

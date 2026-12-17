@@ -527,6 +527,15 @@ Per ogni fetta: il rilascio, la prova su lab3/lab4, come si annulla, la stima. l
      (o il token) non ha più sulla macchina si toglie dall'ambito, gli altri restano suoi; senza nessun W rimasto il
      rifiuto lo dice («Non sei più membro di questo workspace»). Prova: 3 test in più in
      `tests/test_remote_home_review.py`, che falliscono su `d4e5e49`.
+   - **Le persone servite prima del passaggio (17/12/2026).** Un cliente vero entrato dal centrale non poteva cambiare
+     la password, il suo invito portava `http://127.0.0.1:8090/…` e la pagina Utenti della macchina diceva che il
+     portale non aveva indirizzo. Ora, solo per il collegamento admin che serve il W: `POST /api/identity/v1/password`
+     (la macchina controlla la password attuale nella finestra del suo `LoginLimiter` e scrive la nuova) e
+     `POST /api/identity/v1/invitation` (stato dell'invito, poi la password). L'identità resta sulla macchina: il
+     centrale non tiene né registra la password, rilegge l'import e chiude le altre sessioni. Il centrale dice il suo
+     indirizzo https a ogni richiesta (`X-OmniaCLI-Central`), e la macchina lo tiene in `central-home.json`
+     (`address`) all'accensione. Secondo passaggio e passkey restano sulla macchina fino al passaggio. Prova:
+     `tests/test_central_people.py`.
    - **Resta aperto.** (a) **Il server spostato direttamente all'host** (punto 7 di 18.2): l'host prende l'ambito
      solo dalla casa scritta in `hosted-workspaces.json`, che è la macchina di partenza; cambiarla è 18.7 (fetta 6).
      Oggi i dati passano per la macchina di partenza (due salti) e le pagine di un server spostato dicono «non

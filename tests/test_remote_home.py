@@ -213,13 +213,12 @@ async def test_the_same_password_and_the_same_app_on_the_central(home):
     # a wrong password: as for anybody
     wrong = await browser.post("/login", data={"username": "elena", "password": "nope"}, headers={"Origin": ORIGIN})
     assert wrong.status_code == 401
-    # its account, read only here; a change refused with why
+    # its account: the password is changed here (test_central_people.py), the second step refused with why
     browser.cookies.set("omniacli_lang", "it")
     page = await browser.get("/account", headers={"Accept": "text/html"})
     assert page.status_code == 200 and "anna" in page.text and "acme" in page.text
     assert "si cambiano dove entravi prima" in page.text and page.text.count('class="primary"') == 1
-    refused = await browser.post("/api/account/password", json={"current": PASSWORD, "password": "x" * 12},
-                                 headers={"Origin": ORIGIN})
+    refused = await browser.post("/api/account/second-factor/start", headers={"Origin": ORIGIN})
     assert refused.status_code == 409
 
 
