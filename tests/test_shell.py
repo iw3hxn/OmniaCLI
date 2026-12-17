@@ -287,6 +287,9 @@ def test_psql_on_the_instance_database(env, monkeypatch):
     assert command == ("sudo -n -u odoo --preserve-env=PGDATABASE,PGAPPNAME,PGUSER "
                        f"{odoo_ops.psql_path()}")
     instance.options.odoo_config.write_text("[options]\ndb_password = se cret\ndb_user = odoo\n")
+    # a password: never said to sudo (test_the_password_of_the_database_never_reaches_sudo)
+    command, found = plugin.db_shell(dataclasses.replace(instance, run_as="odoo"))
+    assert "PGPASSWORD" not in found and "se cret" not in command
     # not the real psql: a command that shows what it got, then ends
     original = type(plugin).db_shell
     monkeypatch.setattr(type(plugin), "db_shell", lambda self, inst: (
@@ -315,6 +318,55 @@ def test_psql_on_the_instance_database(env, monkeypatch):
         assert c.get("/servers/srv/test/psql", headers=browser(app, "dev")).status_code == 404
         with c.websocket_connect("/servers/srv/test/psql/ws", headers=browser(app, "dev")) as ws:
             assert closed(ws) == (1008, "srv/test has no database shell")
+
+
+async def test_the_password_of_the_database_never_reaches_sudo(env, tmp_path, monkeypatch):
+    """sudo writes the variables it is told to keep in the system's log, with their values (a customer's server,
+    17/12/2026: the password of its PostgreSQL in auth.log at every look of the monitor). psql as another user takes
+    it from the Odoo config, read by that user."""
+    import dataclasses
+    import sys
+
+    from omniacli import ops, pgreport
+    from omniacli.odoo import ops as odoo_ops
+
+    log = tmp_path / "sudo.log"
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    # a sudo that resets the environment but for what it is told to keep, and logs it, as the real one
+    (programs / "sudo").write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+assert args[:3] == ["-n", "-u", "odoo"], args
+names = args[3].split("=", 1)[1].split(",")
+kept = {{n: os.environ[n] for n in names if n in os.environ}}
+open({str(log)!r}, "a").write(repr(kept) + repr(args) + repr(dict(os.environ)))
+os.execve(args[4], args[4:], {{"PATH": "/usr/bin:/bin", **kept}})
+""")
+    (programs / "psql").write_text('#!/bin/sh\necho "$PGDATABASE|$PGHOST|$PGUSER|$PGPASSWORD|$*"\n')
+    for program in programs.iterdir():
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:/usr/bin:/bin")
+    monkeypatch.setitem(ops._ENV, "PATH", f"{programs}:/usr/bin:/bin")
+    monkeypatch.setattr(odoo_ops, "psql_path", lambda: str(programs / "psql"))
+    venv = tmp_path / "venv bin"
+    venv.mkdir()
+    (venv / "python").symlink_to(sys.executable)
+    instance = env["settings"].servers["srv"].instances["test"]
+    options = dataclasses.replace(instance.options, venv_bin=venv)
+    instance = dataclasses.replace(instance, run_as="odoo", options=options)
+    secret = "pà%(x)s $HOME 'q' \\"
+    options.odoo_config.write_text(f"[options]\ndb_host = dbhost\ndb_user = odoo\ndb_password = {secret}\n", encoding="utf-8")
+    cmd, variables = pgreport._command(instance, "pg-report")
+    code, out = await ops.capture([*cmd, "-X", "-c", "SELECT 1"], env=variables)
+    assert (code, out.strip()) == (0, f"DB_test|dbhost|odoo|{secret}|-X -c SELECT 1"), out
+    logged = log.read_text()
+    assert "PGDATABASE" in logged and "PGPASSWORD':" not in logged and "$HOME" not in logged
+    # where the database is, still known
+    assert pgreport.where(instance, variables)["host"] == "dbhost:5432"
+    # no password: psql itself, as before
+    options.odoo_config.write_text("[options]\ndb_user = odoo\n")
+    assert instance.plugin.db_shell(instance)[0].endswith(f" {programs / 'psql'}")
 
 
 @pytest.fixture

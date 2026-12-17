@@ -396,7 +396,12 @@ class OdooPlugin(ServicePlugin):
         # with run_as, as the user Odoo runs as: PostgreSQL's peer login on
         # the local socket takes the system user; sudo keeps the PG*
         # variables (sudoers needs SETENV, the Run as check prints the line)
-        return f"sudo -n -u {instance.run_as} --preserve-env={','.join(env)} {ops.psql_path()}", env
+        client = ops.psql_path()
+        if env.pop("PGPASSWORD", None) is not None:
+            # never through sudo: it logs each variable it keeps, with its value
+            client = shlex.join([str(instance.options.venv_bin / "python"), "-c", ops.PSQL_WITH_PASSWORD,
+                                 str(instance.options.odoo_config), client])
+        return f"sudo -n -u {instance.run_as} --preserve-env={','.join(env)} {client}", env
 
     def db_shell_as_service(self, instance: Instance) -> bool:
         return instance.run_as is None

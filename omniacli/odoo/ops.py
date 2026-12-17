@@ -300,6 +300,17 @@ def psql_path() -> str:
     return shutil.which("psql") or "/usr/bin/psql"
 
 
+# psql for an instance with run_as whose config has a db_password: the venv's python (2 or 3), which sudo runs as that
+# user already, reads the password from the Odoo config as Odoo does and becomes psql. Its arguments: the config, psql,
+# psql's own. One line, since sudo logs it.
+PSQL_WITH_PASSWORD = (
+    "import sys; sys.path[:] = [p for p in sys.path if p]; import io, os; "
+    "c = __import__('configparser' if sys.version_info[0] > 2 else 'ConfigParser').RawConfigParser(); "
+    "f = io.open(sys.argv[1], encoding='utf-8'); "
+    "(c.read_file if hasattr(c, 'read_file') else c.readfp)(f); v = c.get('options', 'db_password').strip(); "
+    "os.environ['PGPASSWORD'] = v if isinstance(v, str) else v.encode('utf-8'); os.execv(sys.argv[2], sys.argv[2:])")
+
+
 def find_odoo_bin(instance: Instance) -> Path | None:
     return locate_odoo_bin(instance.options.odoo_bin, [r.path for r in instance.repositories])
 

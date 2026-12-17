@@ -476,7 +476,10 @@ prepared before Test & activate. The job's log opens in a new tab.
   --preserve-env=PG… psql`), so that an Odoo config without `db_host`
   passes PostgreSQL's `peer` login on the local socket as Odoo does. That
   needs a sudoers line for psql, with `SETENV` for the `PG*` variables;
-  the **psql** check (a warning) prints it.
+  the **psql** check (a warning) prints it. A `db_password` never goes
+  through sudo, which writes the variables it keeps in the system's log with
+  their values: the venv's python, as that user, reads it from the Odoo
+  config and starts psql (so do the database's report and the monitor).
 - **Auto update**: per instance, every `interval_minutes` within `window`,
   OmniaCLI fetches every repository. When there are new commits it runs
   *git pull + restart* as an `auto` job. Only on a test or a staging: a
