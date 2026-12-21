@@ -22,6 +22,11 @@ from .centralbackup import CentralBackupError
 from .config import ConfigError, load_settings
 from .packagesign import SigningError, load_private_key, new_private_key, sign_file, verify_local
 
+# a stop waits this many seconds for the answers being sent (a page, a
+# download), then cuts them: with no limit one that never ends holds the
+# service until systemd kills it, 90 s later, its jobs' programs left behind
+STOP_WAIT = 10
+
 
 # who may say the client's address and scheme (X-Forwarded-For, -Proto):
 # the nginx of this machine (the customers' portal, the workspaces' sites),
@@ -33,6 +38,9 @@ def _serve(args) -> int:
     import uvicorn
 
     os.environ["OMNIACLI_CONFIG"] = args.config
+    # its own address, for the build scripts it runs (omniacli machine)
+    host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    os.environ["OMNIACLI_SELF_URL"] = f"http://{f'[{host}]' if ':' in host else host}:{args.port}"
     settings = load_settings(args.config)  # fail here, not inside uvicorn
     _split_at_start(settings)
     uvicorn.run(
@@ -42,6 +50,7 @@ def _serve(args) -> int:
         port=args.port,
         proxy_headers=True,
         forwarded_allow_ips=TRUSTED_PROXIES,
+        timeout_graceful_shutdown=STOP_WAIT,
     )
     return 0
 
@@ -157,6 +166,31 @@ def _split_servers(args) -> int:
         load_settings(args.config)
         print(f"Done; every file changed was copied first to <file>{environments.BACKUP_SUFFIX}")
     return 0
+
+
+def _unban_ip(args) -> int:
+    """The banned addresses (none given), or those given unbanned: the file
+    a running OmniaCLI reads again at its next request."""
+    from .sessions import BanList
+
+    if os.geteuid() == 0:
+        print("Run it as OmniaCLI's user (runuser -u omniacli -- omniacli unban-ip ...): "
+              "the file it writes stays that user's", file=sys.stderr)
+        return 2
+    settings = load_settings(args.config)
+    bans = BanList(settings.jobs_dir.parent / "banned_ips.json")
+    if not args.addresses:
+        for ip, ban in bans.all().items():
+            print(f"{ip}  since {ban.get('since', '')}  last user name {ban.get('user', '')!r}")
+        return 0
+    code = 0
+    for ip in args.addresses:
+        if bans.unban(ip):
+            print(f"{ip} unbanned")
+        else:
+            print(f"{ip} is not banned", file=sys.stderr)
+            code = 1
+    return code
 
 
 def _check_config(args) -> int:
@@ -478,6 +512,15 @@ def main(argv: list[str] | None = None) -> int:
     split.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml")
     split.add_argument("--apply", action="store_true", help="do it (else only say what it would do)")
     split.set_defaults(func=_split_servers)
+
+    unban = sub.add_parser("unban-ip", help="list the addresses banned after too many failed logins, "
+                                            "or unban those given")
+    unban.add_argument("addresses", nargs="*", help="the addresses to unban; none: list the banned ones")
+    unban.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml")
+    unban.set_defaults(func=_unban_ip)
+
+    from . import machinecli
+    machinecli.add_parser(sub)
 
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")

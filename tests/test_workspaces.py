@@ -28,6 +28,7 @@ from omniacli.config import (
     parse_workspaces,
     save_workspaces,
     server_to_dict,
+    web_names,
 )
 from omniacli.sessions import COOKIE
 
@@ -251,7 +252,8 @@ async def test_the_workspace_page_is_four_tabs_and_one_primary(workspaces, clien
     assert '<tr data-user="luca" data-role="user"' in page and 'data-edit="members"' in page
     for gone in ("data-add-repo", "data-save-params", "data-remove-instance", "Add repository", "Odoo parameters of",
                  "alert(", "sessionStorage"):
-        assert gone not in page, gone
+        # the page's own, not the Previous / Next of every page (base.html, its tab's list in sessionStorage)
+        assert gone not in re.sub(r"<script data-item-nav>.*?</script>", "", page, flags=re.S), gone
     # the anchors of the sections of before still open their tab
     for anchor in ("mcp-tokens", "ws-notify", "new-instance-panel"):
         assert f'"{anchor}": "' in page, anchor
@@ -514,15 +516,16 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     monkeypatch.setattr(workspaceops, "templates", lambda: {template.name: template})
     asked = []
 
-    async def create_instance(job, ws, instance, tpl, values, setup=None):
-        asked.append((ws.name, instance, tpl.name, values))
+    async def create_instance(job, ws, instance, tpl, values, setup=None, remote=None, demo=None, logs_dir=None):
+        asked.append((ws.name, instance, tpl.name, values) + ((demo,) if demo else ()))
         if instance == "broken":
             raise JobFailed("the helper failed")
         folder = tmp_path / "storage" / ws.name / instance
-        return {"type": "docker", **{role: {
+        roles = (("test", 20004),) if demo else (("production", 20000), ("test", 20002))
+        return {"type": "docker", **({"stage": "demo", "demo": demo.to_dict()} if demo else {}), **{role: {
             "database": instance, "odoo_service": "odoo", "db_service": "db", "http_port": port,
             "update_modules": True, "restart": {"type": "compose", "service": str(folder / role), "sudo": True},
-            "repositories": []} for role, port in (("production", 20000), ("test", 20002))}}
+            "repositories": []} for role, port in roles}}
     removed = []
 
     async def remove_instance(job, ws, instance):
@@ -631,6 +634,39 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     assert "acme-main" not in settings.servers and settings.workspaces["acme"].servers == ["srv"]
     assert published[-1] == ["srv"]
     await check_job(job["id"], "success")
+    # a demo instance: its settings checked first, then its test only, a demo server
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert 'id="instance-kind-demo"' in page and 'id="new-demo-cron"' in page
+    for demo, message in (({"modules": ["plm"]}, "cron"), ({"cron": "nope", "modules": ["plm"]}, "cron"),
+                          ({"cron": "0 3 * * 1", "modules": ["plm;x"]}, "module")):
+        resp = await client.post(url + "create", headers=post_as("mario"),
+                                 json={"instance": "shop", "template": "odooplm-20", "demo": demo})
+        assert resp.status_code == 400 and message in resp.json()["error"], (demo, resp.text)
+    resp = await client.post(url + "create", headers=post_as("mario"), json={
+        "instance": "shop", "template": "odooplm-20",
+        "demo": {"cron": "0 3 * * 1", "modules": ["plm", "contacts"], "demo_data": True, "language": "it_IT"}})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job["lines"]
+    assert job["instances"] == ["acme-shop/test"]
+    assert list(asked[-1][-1].modules) == ["plm", "contacts"] and asked[-1][-1].language == "it_IT"
+    shop = settings.servers["acme-shop"]
+    assert (shop.stage, shop.production, shop.demo.cron, shop.demo.demo_data) == ("demo", None, "0 3 * * 1", True)
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert "demo, made again at" in page
+    # the names: its test on the production's names
+    names = {(s["instance"], s["role"]): s["names"] for s in web_names(
+        "acme.it", {"shop": ("test",), "main": ("production", "test")})}
+    assert names == {("shop", "test"): ["shop.acme.it"], ("main", "production"): ["main.acme.it"],
+                     ("main", "test"): ["main.test.acme.it"]}
+    # a role it has not: refused; removed as the others, its test only
+    resp = await client.post("/api/workspaces/acme/parameters/save", headers=post_as("mario"),
+                             json={"server": "acme-shop", "role": "production", "parameters": {}})
+    assert resp.status_code == 400 and "has no production" in resp.json()["error"]
+    resp = await client.post(url + "delete", headers=post_as("mario"), json={"server": "acme-shop"})
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and job["instances"] == ["acme-shop/test"]
+    assert "acme-shop" not in settings.servers
 
 
 async def test_workspaceops_create_instance(monkeypatch):
@@ -696,7 +732,7 @@ async def test_a_new_odoo_by_its_version_only(workspaces, client, env, monkeypat
 
     setups = []
 
-    async def create_instance(job, ws, instance, tpl, values, setup=None):
+    async def create_instance(job, ws, instance, tpl, values, setup=None, remote=None, demo=None, logs_dir=None):
         asked.append((ws.name, ws.limits, instance, tpl.name, values))
         setups.append(setup)
         return {"type": "docker", **{role: {
@@ -868,7 +904,7 @@ async def test_a_failed_new_instance_leaves_nothing(workspaces, client, env, mon
     monkeypatch.setattr(workspaceops, "templates", lambda: {"odoo-19": stacktemplates.load_template(root / "odoo-19")})
     dropped = []
 
-    async def create_instance(job, ws, instance, tpl, values, setup=None):
+    async def create_instance(job, ws, instance, tpl, values, setup=None, remote=None, demo=None, logs_dir=None):
         raise workspaceops.JobFailed("workspace-helper: docker is not installed")
 
     async def drop_disk(job, ws):

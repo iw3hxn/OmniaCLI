@@ -362,9 +362,24 @@ def test_the_odoo_actions(tmp_path, monkeypatch):
     assert update[:5] == ["run", "--rm", "--no-deps", "-T", "-v"]
     assert update[5] == f"{tmp_path / 'tools'}:{composehelper.TOOLS_MOUNT}:ro" and update[-1] == "DB_test"
     assert one("update", "odoo", "DB_test", "--modules", "web,plm_box")[-2:] == ["DB_test", "web,plm_box"]
+    # a new database: without demo data unless one of the demo options is given
+    init = one("init", "odoo", "DB_demo", "sale,stock")
+    assert init[:4] == ["run", "--rm", "-T", "odoo"] and "--without-demo=all" in init and "--load-language" not in init
+    init = one("init", "odoo", "DB_demo", "sale", "it_IT", "--with-demo")
+    assert init[-4:] == ["--with-demo", "--no-http", "--load-language", "it_IT"]
+    assert "--without-demo=" in one("init", "odoo", "DB_demo", "sale", "--without-demo=")
+    # the drop: in a container of its own, the database as $1
+    drop = one("drop", "odoo", "DB_demo")
+    assert drop[:7] == ["run", "--rm", "-T", "--entrypoint", "sh", "odoo", "-c"]
+    assert "odoo db drop" in drop[7] and "DB_demo" not in drop[7] and drop[-2:] == ["sh", "DB_demo"]
     # psql on the caller's terminal (no -T), never as root
     monkeypatch.setattr(composehelper, "psql_options", lambda project, name: ("--user", "postgres"))
     assert one("psql", "db", "DB_test")[:5] == ["exec", "--user", "postgres", "db", "sh"]
+    # odoo shell on the caller's terminal, as the container's user, no HTTP port
+    monkeypatch.setattr(composehelper, "odoo_shell_options", lambda project, name: ())
+    shell_cmd = one("odoo-shell", "odoo", "DB_test")
+    assert shell_cmd[:4] == ["exec", "odoo", "sh", "-c"] and shell_cmd[-2:] == ["sh", "DB_test"]
+    assert 'exec odoo shell -d "$1" --workers=0' in shell_cmd[4] and "DB_test" not in shell_cmd[4]
     for action, args, message in (
             ("dump", ["odoo", "DB; rm -rf /"], "not a database name"),
             ("dump", ["odoo", "-DB"], "not a database name"),
@@ -374,8 +389,15 @@ def test_the_odoo_actions(tmp_path, monkeypatch):
             ("update", ["odoo", "DB", "--modules", "web;x"], "not a list of module names"),
             ("update", ["odoo", "DB", "-u", "web"], "usage"),
             ("port", ["odoo", "80a"], "usage"),
+            ("init", ["odoo", "DB", "sale", "--with-demo=1"], "is not a language"),
+            ("init", ["odoo", "DB", "sale", "it_IT", "en_US"], "usage"),
+            ("init", ["odoo", "DB", "sale", "it_IT", "--with-demo", "x"], "usage"),
+            ("drop", ["odoo", "DB; x"], "not a database name"),
+            ("drop", ["odoo"], "usage"),
             ("version", ["web"], "no service"),
             ("psql", ["db"], "usage"),
+            ("odoo-shell", ["odoo"], "usage"),
+            ("odoo-shell", ["odoo", "DB; x"], "not a database name"),
             ("pull", ["--quiet"], "takes no arguments")):
         with pytest.raises(composehelper.HelperError, match=message):
             composehelper.commands(tmp_path, action, args)
@@ -410,6 +432,23 @@ def test_psql_refused(tmp_path, monkeypatch, answer, code, message):
     monkeypatch.setattr(composehelper.subprocess, "run", lambda cmd, **kw: Done())
     with pytest.raises(composehelper.HelperError, match=message):
         composehelper.psql_options(tmp_path, "db")
+
+
+@pytest.mark.parametrize("answer, code, message", [
+    ("0\n", 0, "runs as root"),  # an image without a USER
+    ("", 0, "runs as root"),
+    ("", 1, "cannot ask odoo"),  # the service is not running
+])
+def test_odoo_shell_never_as_root(tmp_path, monkeypatch, answer, code, message):
+    class Done:
+        returncode, stdout, stderr = code, answer, "no container"
+
+    monkeypatch.setattr(composehelper, "compose", lambda project, *args: ["docker", *args])
+    monkeypatch.setattr(composehelper.subprocess, "run", lambda cmd, **kw: Done())
+    with pytest.raises(composehelper.HelperError, match=message):
+        composehelper.odoo_shell_options(tmp_path, "odoo")
+    Done.returncode, Done.stdout = 0, "101\n"  # the official image's odoo
+    assert composehelper.odoo_shell_options(tmp_path, "odoo") == ()
 
 
 def test_the_database_connection_is_the_entrypoints(tmp_path):

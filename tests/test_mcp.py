@@ -1,5 +1,6 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import asyncio
 import json
 
 import pytest
@@ -8,8 +9,9 @@ pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
 from omniacli.mcp_server import _errors_only, _public_url  # noqa: E402
 
-from .conftest import TOKEN, sh  # noqa: E402
+from .conftest import LINK_TOKEN, TOKEN, sh  # noqa: E402
 from .test_app import AUTH, HOST, POST, client, wait_job  # noqa: E402,F401
+from .test_links import as_user, mine, wait_remote_job  # noqa: E402,F401
 
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
 HEADERS = {**BEARER, "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -349,3 +351,21 @@ async def test_a_production_with_two_test_servers_says_which(client, env):
     settings.servers.pop("shop-b")
     found = await call(client, "pending_updates", server_name="shop", role="test")
     assert "name one of them" not in str(found)
+
+
+@pytest.fixture
+async def linked(mine):
+    """test_links' instance with its lifespan running: /mcp needs it."""
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan():
+        async with mine.app.router.lifespan_context(mine.app):
+            started.set()
+            await stop.wait()
+    task = asyncio.create_task(lifespan())
+    await asyncio.wait({task, asyncio.ensure_future(started.wait())}, return_when=asyncio.FIRST_COMPLETED)
+    if task.done():
+        task.result()
+    yield mine
+    stop.set()
+    await task

@@ -62,6 +62,11 @@ class Job:
     # what the action tells the watchers of its end (deploys.py: the backup made
     # before an update, the deploy gone back to); not written in the job's file
     notes: dict = field(default_factory=dict, repr=False, compare=False)
+    # what kind of job it is (KINDS; "" a job of servers and instances)
+    kind: str = ""
+    # the virtual machines it ran on or used (a build: the one that built,
+    # those that installed)
+    machines: list[str] = field(default_factory=list)
 
     def log(self, text: str) -> None:
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
@@ -89,8 +94,17 @@ class Job:
 
     @property
     def servers(self) -> list[str]:
-        """The servers of the instances (server/role) the job ran on."""
+        """The servers of the instances (server/role) the job ran on; none
+        for a job of machines, builds or shared spaces (its keys are theirs)."""
+        if self.kind in KINDS:
+            return []
         return list(dict.fromkeys(key.split("/", 1)[0] for key in self.instances))
+
+    @property
+    def on_machines(self) -> list[str]:
+        """The machines it ran on: machines, or for a job saved before they
+        were kept, the machine of its key vm/<name>."""
+        return self.machines or [key[3:] for key in self.instances if key.startswith("vm/")]
 
     @property
     def finished_flag(self) -> bool:
@@ -119,11 +133,21 @@ def duration_text(seconds: float) -> str:
     return f"{seconds} s"
 
 
-def filter_jobs(jobs: list[Job], server: str = "", query: str = "") -> list[Job]:
-    """The jobs of a server and containing every word of query (title,
-    started by, error, server/role), case insensitive."""
+# the kinds of job, and what the Jobs page calls them
+KINDS = {"build": "Build", "install": "Install", "machine": "Virtual machine", "share": "Shared space",
+         "flow": "Flow"}
+
+
+def filter_jobs(jobs: list[Job], server: str = "", query: str = "", machine: str = "",
+                kind: str = "") -> list[Job]:
+    """The jobs of a server, of a machine, of a kind, and containing every
+    word of query (title, started by, error, server/role), case insensitive."""
     if server:
         jobs = [j for j in jobs if server in j.servers]
+    if machine:
+        jobs = [j for j in jobs if machine in j.on_machines]
+    if kind:
+        jobs = [j for j in jobs if j.kind == kind]
     words = query.lower().split()
     if words:
         def text(job):
@@ -178,9 +202,10 @@ class JobManager:
         path = self.jobs_dir / f"{job.id}.json"
         tmp = path.with_suffix(".tmp")
         data = asdict(job)
-        if not data["workspace"]:
-            # the file as before: an older OmniaCLI still reads it
-            del data["workspace"]
+        for key in ("workspace", "kind", "machines"):
+            if not data[key]:
+                # the file as before: an older OmniaCLI still reads it
+                del data[key]
         del data["notes"]
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(path)
@@ -216,6 +241,8 @@ class JobManager:
         workspace: str = "",
         frozen_ok: bool = False,
         locks: list[str] | None = None,
+        kind: str = "",
+        machines: list[str] | None = None,
     ) -> Job:
         """frozen_ok: a job of a move, which acts on an instance frozen for it (frozen). locks: the keys the job holds
         instead of its instances (offsite.LOCK: an off-site copy reads a backup of the instance and never holds it, so
@@ -228,6 +255,8 @@ class JobManager:
             instances=sorted(instances),
             source=source,
             workspace=workspace,
+            kind=kind,
+            machines=list(dict.fromkeys(machines or [])),
         )
         if frozen_ok:
             job.notes["frozen_ok"] = True
@@ -289,6 +318,14 @@ class JobManager:
                 await getattr(watcher, moment)(job)
             except Exception:  # noqa: BLE001 - a watcher must not change the job
                 _logger.exception("job %s: a watcher of its %s failed", job.id, moment)
+
+    async def wait(self, job: Job) -> Job:
+        """Until the job ends (a flow waits for each of its blocks' jobs);
+        waiting is cancelled without stopping the job."""
+        task = self._running.get(job.id)
+        if task is not None and not task.done():
+            await asyncio.wait([task])
+        return job
 
     async def _run(self, job: Job, action: Callable[[Job], Awaitable[None]], resumed: bool = False) -> None:
         locks = [self.lock(key) for key in job.notes.get("locks") or job.instances]  # sorted: no deadlock

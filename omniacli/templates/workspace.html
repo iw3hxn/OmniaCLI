@@ -1,6 +1,7 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% from "_icons.html" import dialog_x, icon, server_boxes, toggletip with context %}
 {% extends "base.html" %}
+{% from "_demo.html" import demo_fields with context %}
 {% block title %}{{ ws.name }} · {{ brand.name }}{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
 {{ crumbs([(_("Workspaces"), "/workspaces" if workspaces_menu else None), (ws.name, None)]) }}
@@ -99,7 +100,8 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
     {% for name in servers %}
     {% set instance = name[(ws.name | length) + 1:] if name.startswith(ws.name ~ "-") else "" %}
     <tr data-server="{{ name }}">
-      <td><a href="{{ prefix }}/servers/{{ name }}"><strong>{{ name }}</strong></a></td>
+      <td><a href="{{ prefix }}/servers/{{ name }}"><strong>{{ name }}</strong></a>
+        {% if demo and demo.get(name) %}<span class="muted">· {{ _("demo, made again at") }} <span class="mono">{{ demo[name].cron }}</span></span>{% endif %}</td>
       <td>{% for site in sites if instance and site.instance == instance %}
         <div><span class="muted">{{ tr(site.role) }}</span>
           <a class="mono" href="https://{{ site.names[0] }}/" target="_blank" rel="noopener">{{ site.names[0] }} {{ icon("external-link") }}</a>
@@ -111,6 +113,16 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
     {% else %}
     <tr><td colspan="3" class="muted">{% if new_instance %}{{ _("No instances yet. New instance makes one from a template, or from a full archive of another machine.") }}{% else %}{{ _("No instances yet.") }}{% endif %}</td></tr>
     {% endfor %}
+    {% for item in left or [] %}
+    <tr data-left="{{ item.instance }}">
+      <td colspan="2"><strong>{{ item.server }}</strong> <span class="muted">· {{ _("left on disk with no server") }}
+        ({{ item.roles | join(", ") }}): {{ _("its containers may still run, and its names are still published") }}{% if ws.domain %} ({{ _("a name without DNS stops the certificate of the whole workspace") }}){% endif %}</span></td>
+      <td style="text-align: right"><button type="button" class="danger small" data-remove-left title="{{ _('Deletes the production and test of this folder (a demo instance: its test), their databases and files') }}">{{ _("Remove") }}</button></td>
+    </tr>
+    {% endfor %}
+    {% if left is none %}
+    <tr><td colspan="3" class="muted">{{ _("The workspace's disk cannot be read: instances left there with no server are not shown.") }}</td></tr>
+    {% endif %}
   </table>
   </div>
 </section>
@@ -383,6 +395,17 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
         <select id="instance-template">{% for t in templates %}<option value="{{ t.name }}">{{ tr(t.label) }} ({{ t.version }})</option>{% endfor %}</select>
       </div>
       <div class="form-grid" id="template-fields" style="margin-top: 8px"></div>
+      <div class="form-grid" style="margin-top: 8px">
+        <label for="instance-kind">{{ _("Kind") }}</label>
+        <div><select id="instance-kind" aria-describedby="instance-kind-hint">
+          <option value="pair">{{ _("production and test") }}</option><option value="demo" id="instance-kind-demo">{{ _("demo (test only, made again at set times)") }}</option>
+        </select><small class="hint" id="instance-kind-hint">{{ _("A demo instance has its test only: its database is dropped and made again from nothing at the times set below") }}</small></div>
+      </div>
+      <fieldset id="instance-demo" hidden style="margin-top: 8px">
+        <legend>{{ _("Demo database") }}</legend>
+        <p class="muted" style="margin-top: 0">{{ _("Made now with these modules, then dropped with its filestore and made again from nothing at these times (Odoo 18, 19 and 20); the new one has the user admin with password admin.") }}</p>
+        {{ demo_fields("new-demo", "plm, plm_web_3d") }}
+      </fieldset>
       {# a database of another machine (AD-003): its connection, asked only for such a template #}
       <div id="remote-fields" hidden>
         <h3 class="rd-title">{{ _("The database of the instance on another machine") }} {{ toggletip("tt-remote-db", _("The database of the instance on another machine"), _('On a linked machine\'s cluster OmniaCLI makes the role and the database, lets this machine in (pg_hba.conf, firewall) and checks its address first: change it when this machine goes out through NAT. Of a third party: its role needs CREATEDB for the backup check; Odoo 18 and later reads from a replica with the same role, password and CA.')) }}</h3>
@@ -682,11 +705,23 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
   const templates = {{ templates | tojson }};
   const fieldLabels = {{ field_labels | tojson }};
   const fieldsBox = $("template-fields"), templateSelect = $("instance-template"), faSelect = $("fa-archive");
+  const kindSelect = $("instance-kind"), demoBox = $("instance-demo");
+  // a demo instance's modules and language are its demo settings: the template's fields for the first database
+  // are not asked then
+  const DEMO_REPLACES = ["INIT_MODULES", "INIT_LANG"];
+  const isDemo = () => kindSelect && kindSelect.value === "demo";
   let archivesAsked = false;
   function drawFields() {
     fieldsBox.textContent = "";
     const t = templates.find((x) => x.name === templateSelect.value);
+    const option = document.getElementById("instance-kind-demo");
+    option.disabled = !{{ has_demo | tojson }};
+    if (option.disabled && kindSelect.value === "demo") kindSelect.value = "pair";
+    demoBox.hidden = !isDemo();
+    const modules = document.getElementById("new-demo-modules");
+    if (!modules.value) modules.value = ((t ? t.fields : []).find((f) => f.name === "INIT_MODULES") || {}).default || "";
     for (const f of t ? t.fields : []) {
+      if (isDemo() && DEMO_REPLACES.includes(f.name)) continue;
       const label = document.createElement("label");
       label.textContent = fieldLabels[f.label] || f.label;
       let input;
@@ -802,6 +837,7 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
     const values = {}, button = $("create-instance");
     for (const input of fieldsBox.querySelectorAll("[data-field]")) values[input.dataset.field] = input.value;
     const body = {instance: instanceName(), template: templateSelect.value, values};
+    if (isDemo()) body.demo = OmniaDemo.read("new-demo");
     if (!$("remote-fields").hidden && linkedName()) {
       const cluster = linkedCluster();
       if (!cluster) return;
@@ -826,8 +862,17 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
   }
   if (inDialog) {
     templateSelect.onchange = drawFields;
+    kindSelect.onchange = drawFields;
     drawFields();
     $("new-instance").onclick = openInstance;
+    for (const button of document.querySelectorAll("[data-remove-left]")) {
+      button.onclick = async () => {
+        const left = button.closest("tr").dataset.left;
+        if (!await window.omniaAsk({{ _("Remove {name}? Its production and test (a demo instance: its test), their databases and files are deleted.") | tojson }}.replace("{name}", {{ ws.name | tojson }} + "-" + left), button, {danger: true})) return;
+        const data = await post("instances/left/remove", {instance: left}, $("error"));
+        if (data) location.reload();
+      };
+    }
     $("in-cancel").onclick = () => inDialog.close();
     for (const kindOf of ["input", "change"]) $("in-form").addEventListener(kindOf, instanceChanged);
     $("in-form").addEventListener("submit", (event) => event.preventDefault());

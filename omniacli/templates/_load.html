@@ -36,7 +36,7 @@
   <span class="sum-item"><span class="muted">{{ _("CPU") if _ is defined else "CPU" }}</span>{{ cpu(label) }}</span>
   <span class="sum-item"><span class="muted">{{ _("Network") if _ is defined else "Network" }}</span>{{ net(label) }}</span>
   <span class="sum-item"><span class="muted">{{ _("Disks") if _ is defined else "Disks" }}</span>{{ disks() }}</span>
-  <span class="muted machine-row-state"></span>
+  <span class="muted machine-row-state"><span class="loading" role="status">{{ _("Loading…") if _ is defined else "Loading…" }}</span></span>
 </span>
 {%- endmacro %}
 {# the script runs where the file is included (with _()); an import of its macros skips it #}
@@ -87,6 +87,8 @@ const OmniaLoad = (function () {
                                      // an OmniaCLI older than the history has no Disks page
                                      href: "forecast" in d ? base + "/disks#" + encodeURIComponent(d.mount) : null});
   function machine(row, points, cores) {
+    // its data is here: the loading mark goes
+    state(row, "");
     const recent = points.filter((p) => p.t >= Date.now() / 1000 - WINDOW);
     cpu(row.querySelector(".load-cpu"), recent, {title: (p) => fill(cores === 1 ? T.core : T.cores, {cpu: p.cpu, cores})});
     net(row.querySelector(".load-net"), recent);
@@ -100,7 +102,7 @@ const OmniaLoad = (function () {
     async function metrics() {
       try {
         const resp = await fetch(`${base}/api/metrics?machine_only=1&since=${since || Math.floor(Date.now() / 1000) - WINDOW}`);
-        if (!resp.ok) { state(row, fill(T.http, {status: resp.status})); return; }
+        if (!resp.ok) { state(row, (await resp.json().catch(() => ({}))).error || fill(T.http, {status: resp.status})); return; }
         const data = await resp.json();
         if (!data.machine) { state(row, T.older); return; }
         state(row, "");
@@ -115,9 +117,8 @@ const OmniaLoad = (function () {
         if (resp.ok) machineDisks(row, (await resp.json()).disks, base);
       } catch (e) { /* the next minute tries again */ }
     }
-    metrics(); diskList();
-    setInterval(() => { if (!document.hidden) metrics(); }, 5000);
-    setInterval(() => { if (!document.hidden) diskList(); }, 60000);
+    OmniaPoll.every(5000, metrics);
+    OmniaPoll.every(60000, diskList);
   }
   return {cpu, net, disks, machineDisk, machine, machineDisks, state, watch, rate, fill};
 })();

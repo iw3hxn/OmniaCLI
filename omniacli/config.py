@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+from croniter import croniter
 
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, password_set
@@ -44,10 +45,15 @@ OMNIACLI_COMMAND = Path(sys.executable).parent / "omniacli"
 # a server name is part of URLs and of the job keys
 SERVER_STATUSES = ("active", "draft")
 # what a server is for (docs/environments.md): a production, or a test or a
-# develop server, each made of a production (its parent) as Odoo.sh does.
-# A production's instance is its role production; a test's and a develop's
-# is its role test: the role says how it is guarded, the stage what it is for
-STAGES = ("production", "test", "develop")
+# develop server, each made of a production (its parent) as Odoo.sh does,
+# or a demo server, whose database OmniaCLI makes again from nothing at the
+# times of its cron (DemoSettings; no parent). A production's instance is
+# its role production; a test's, a develop's and a demo's is its role test:
+# the role says how it is guarded, the stage what it is for
+STAGES = ("production", "test", "develop", "demo")
+# a module's technical name, and a language as Odoo's --load-language takes it
+MODULE_NAME = re.compile(r"[A-Za-z0-9_]+")
+LANGUAGE = re.compile(r"[a-z]{2,3}(?:_[A-Z]{2})?(?:@[a-z]+)?")
 SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # the system user an instance's venv commands run as (sudo -u)
 USER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?")
@@ -154,6 +160,33 @@ class AutoUpdate:
 
     def window_label(self) -> str:
         return window_label(self.window_start, self.window_end)
+
+
+@dataclass
+class DemoSettings:
+    """A demo server's database, made again from nothing at the times of
+    cron: the modules installed, with Odoo's demo data or without, in a
+    language (empty: English); Odoo 18 to 20 make the language loaded
+    the new database's only active one (seen 2026-12-09)."""
+    cron: str
+    modules: list[str]
+    demo_data: bool = False
+    language: str = ""
+
+    def to_dict(self) -> dict:
+        data = {"cron": self.cron, "modules": list(self.modules), "demo_data": self.demo_data}
+        if self.language:
+            data["language"] = self.language
+        return data
+
+
+def check_cron(expr: str, where: str) -> str:
+    """A crontab expression of 5 fields (minute hour day month weekday)."""
+    expr = " ".join(str(expr or "").split())
+    if len(expr.split(" ")) != 5 or not croniter.is_valid(expr):
+        raise ConfigError(f"{where}: {expr!r} is not a crontab expression of 5 fields "
+                          "(minute hour day-of-month month day-of-week)")
+    return expr
 
 
 def in_window(start: datetime.time | None, end: datetime.time | None, now: datetime.time) -> bool:
@@ -321,6 +354,8 @@ class Server:
     # STAGES; parent: the production a test or develop server was made of
     stage: str = "production"
     parent: str | None = None
+    # a demo server's settings (stage demo only)
+    demo: DemoSettings | None = None
 
     @property
     def active(self) -> bool:
@@ -391,6 +426,9 @@ class Access:
     # a user's shell sandbox when it is not the default of the Options page
     disabled: set[str] = field(default_factory=set)
     sandbox_mb: dict[str, int] = field(default_factory=dict)
+    # {user name: email}: the author of the commits a flow's repository
+    # block makes for that user (flows.py)
+    emails: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -448,6 +486,22 @@ class Settings:
     # root's password of each VirtualBox template and VM made from one
     # (vbox.py), readable by its owner only
     vm_passwords_file: Path | None = None
+    # the virtual machines (virtualmachines.py, Virtual machines page)
+    virtual_machines_file: Path | None = None
+    # where the builds' results are uploaded (builduploads.py), with their
+    # passwords: readable by its owner only
+    uploads_file: Path | None = None
+    # the build definitions (builds.py)
+    builds_file: Path | None = None
+    # the builds' working folders: the clones of their repositories, the
+    # sources and output of each build (buildsources.py)
+    builds_dir: Path | None = None
+    # the drive letter the build machines see builds_dir/vm on (buildsources.py)
+    builds_letter: str = "W"
+    # the shared spaces of the virtual machines (vmshares.py)
+    vm_shares_file: Path | None = None
+    # the folders the VMs copied here are kept in (vmcopy.py)
+    vm_storages_file: Path | None = None
     workspaces: dict[str, Workspace] = field(default_factory=dict)
     # {name: folder}; storage_error: why there are none usable (a list of before)
     storage_roots: dict[str, str] = field(default_factory=dict)
@@ -463,6 +517,7 @@ class Settings:
     token_neutral_marks: dict[str, bool] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
     sandbox_mb: dict[str, int] = field(default_factory=dict)
+    emails: dict[str, str] = field(default_factory=dict)
     fixed: Access = field(default_factory=Access)
     web: Access = field(default_factory=Access)
     # the grants of the OAuth clients (oauth.OAuthStore, set by the app): their tokens are named oauth:…
@@ -501,6 +556,10 @@ class Settings:
         self.disabled = {n for n in web.disabled if n not in self.fixed.users} | self.fixed.disabled
         self.sandbox_mb = {**{n: mb for n, mb in web.sandbox_mb.items() if n not in self.fixed.users},
                            **self.fixed.sandbox_mb}
+        self.emails = {**{n: e for n, e in web.emails.items() if n not in self.fixed.users}, **self.fixed.emails}
+
+    def user_email(self, name: str) -> str:
+        return self.emails.get(name, "")
 
     def user_disabled(self, name: str) -> bool:
         return name in self.disabled
@@ -880,6 +939,9 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
         kind = str(srv.get("type") or DEFAULT_TYPE)
         written = {role: srv[role] for role in ROLES if srv.get(role)}
         stage, parent = _parse_stage(name, srv, written)
+        if srv.get("demo") is not None:
+            # kept as written by a server that does not parse (a draft)
+            written = {**written, "demo": srv["demo"]}
         plugin = registry().get(kind)
         if plugin is None:
             # kept as written, without actions, until its plugin is there
@@ -889,6 +951,9 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
             continue
         try:
             servers[name] = _parse_server(name, srv, status, logs_dir, plugin)
+            servers[name].demo = parse_demo(name, srv.get("demo"), plugin) if stage == "demo" else None
+            if stage != "demo" and srv.get("demo") is not None:
+                raise ConfigError(f"servers.{name}.demo: only a demo server has demo settings")
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             if status != "draft":
                 raise
@@ -924,9 +989,41 @@ def _parse_stage(name: str, srv: dict, written: dict) -> tuple[str, str | None]:
     else:
         if "production" in written:
             raise ConfigError(f"{where}: a {stage} server has its instance under 'test', not 'production'")
+        if parent is not None and stage == "demo":
+            raise ConfigError(f"{where}: a demo server has no parent (its database is made from nothing)")
         if parent is not None and (not SERVER_NAME.fullmatch(parent) or parent == name):
             raise ConfigError(f"{where}.parent: {parent!r} is not another server's name")
     return stage, parent
+
+
+def parse_demo(name: str, data, plugin) -> DemoSettings:
+    """The demo settings of a demo server: when (cron), the modules, the
+    demo data, the language; only for a type that makes a database again
+    from nothing (plugin.has_demo_database)."""
+    where = f"servers.{name}.demo"
+    if not getattr(plugin, "has_demo_database", False):
+        raise ConfigError(f"servers.{name}: a {plugin.label} server cannot be a demo server "
+                          "(its type does not make a database from nothing)")
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: a demo server needs when its database is made again (cron) "
+                          "and the modules to install")
+    cron = check_cron(data.get("cron"), f"{where}.cron")
+    raw = data.get("modules")
+    items = raw if isinstance(raw, list) else str(raw or "").split(",")
+    modules = []
+    for item in (str(m).strip() for m in items):
+        if item and item not in modules:
+            modules.append(item)
+    if not modules:
+        raise ConfigError(f"{where}.modules: at least one module to install")
+    bad = [m for m in modules if not MODULE_NAME.fullmatch(m)]
+    if bad:
+        raise ConfigError(f"{where}.modules: {', '.join(bad)} is not a module name")
+    language = str(data.get("language") or "").strip()
+    if language and not LANGUAGE.fullmatch(language):
+        raise ConfigError(f"{where}.language: {language!r} is not a language, as it_IT")
+    return DemoSettings(cron=cron, modules=modules, demo_data=bool(data.get("demo_data", False)),
+                        language=language)
 
 
 def check_parents(servers: dict[str, Server]) -> None:
@@ -1009,6 +1106,8 @@ def server_to_dict(server: Server) -> dict:
         data["parent"] = server.parent
     if server.data is not None:
         data.update(server.data)
+    if server.demo is not None:
+        data["demo"] = server.demo.to_dict()
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})
     return data
 
@@ -1048,10 +1147,13 @@ def _access_role(where: str, value, roles: tuple[str, ...] = ACCESS_ROLES) -> st
     return role
 
 
+USER_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
+
+
 def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Access:
     """users (a hash, admin, or {password, role}), tokens and links ({token,
     role}) of the main config's auth section or of the users file."""
-    users, roles, disabled, sandbox_mb = {}, {}, set(), {}
+    users, roles, disabled, sandbox_mb, emails = {}, {}, set(), {}, {}
     for name, value in (auth.get("users") or {}).items():
         name = str(name)
         if isinstance(value, dict):
@@ -1063,6 +1165,11 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
                 disabled.add(name)
             if "sandbox_mb" in value:
                 sandbox_mb[name] = _whole(value["sandbox_mb"], f"{where}.users.{name}.sandbox_mb", SANDBOX_MB_LIMITS)
+            if value.get("email"):
+                email = str(value["email"]).strip()
+                if not USER_EMAIL.fullmatch(email):
+                    raise ConfigError(f"{where}.users.{name}.email: {email!r} is not an email address")
+                emails[name] = email
         else:
             # the format before roles: such a user is an admin
             users[name], roles[name] = str(value), "admin"
@@ -1108,7 +1215,7 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
             raise ConfigError(f"{where}.links.{name}.user: {user!r} is not a user name")
         links[name] = LinkAccess(token, _access_role(f"{where}.links.{name}", value.get("role")), user)
     return Access(users, roles, tokens, links, token_roles, token_workspaces, token_ci, token_servers, token_neutral,
-                  disabled, sandbox_mb)
+                  disabled, sandbox_mb, emails)
 
 
 def load_access(path: Path) -> Access:
@@ -1130,11 +1237,15 @@ def _user_record(access: Access, name: str, password: str) -> dict:
         record["disabled"] = True
     if name in access.sandbox_mb:
         record["sandbox_mb"] = access.sandbox_mb[name]
+    if access.emails.get(name):
+        record["email"] = access.emails[name]
     return record
 
 
 def save_access(path: Path, access: Access) -> None:
-    """Write the users file atomically, readable by its owner only."""
+    """Write the users file atomically, readable by its owner only; its
+    owner and group kept (root writing it from the command line, while
+    OmniaCLI runs as its own user, must not take it away from it)."""
     data = {
         "users": {n: _user_record(access, n, h) for n, h in access.users.items()},
         "links": {n: {"token": link.token, "role": link.role, **({"user": link.user} if link.user else {})}
@@ -1156,6 +1267,12 @@ def _write_private(path: Path, text: str) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(text)
+    try:
+        was = path.stat()
+    except FileNotFoundError:
+        was = None
+    if was is not None and os.geteuid() == 0 and (was.st_uid, was.st_gid) != (0, 0):
+        os.chown(tmp, was.st_uid, was.st_gid)
     os.replace(tmp, path)
 
 
@@ -1956,13 +2073,21 @@ def web_names(domain: str, instances, main: str = "", subdomains: dict[str, str]
     instance <instance>.<domain> and <instance>.test.<domain>; a subdomain <sub>.<domain> and <sub>.test.<domain>.
     A staging of an instance there answers on stg-<date>.<its first name>,
     as a hosting panel's. roles: {instance: the roles it has}, both by default
-    (an instance with its production only has no test names)."""
+    (an instance with its production only has no test names); instances may be that dict too: an instance with
+    no production (a demo instance, test only) answers on the production's names."""
     found, first = [], {}
+    if isinstance(instances, dict):
+        # {name: its roles}: an instance with no production (a demo instance, test only) answers on the
+        # production's names, it is what its visitors open
+        roles = instances if roles is None else {**instances, **roles}
     instances = list(instances)
     stagings = {i: m for i in instances if (m := STAGING_INSTANCE.fullmatch(i)) and m["parent"] in instances}
     for instance in sorted(instances, key=lambda i: i in stagings):
         subs = [sub for sub, target in (subdomains or {}).items() if target == instance]
-        for role, base in (("production", domain), ("test", f"{TEST_LABEL}.{domain}")):
+        have = roles.get(instance, ()) if roles is not None else ("production", "test")
+        bases = (("production", domain), ("test", f"{TEST_LABEL}.{domain}")) if "production" in have or roles is None \
+            else (("test", domain),)
+        for role, base in bases:
             if roles is not None and role not in roles.get(instance, ()):
                 continue
             if instance in stagings:
@@ -2940,6 +3065,13 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         credentials_file=servers_file.parent / "credentials.yaml",
         destinations_file=servers_file.parent / "destinations.yaml",
         vm_passwords_file=servers_file.parent / "vm_passwords.yaml",
+        virtual_machines_file=servers_file.parent / "virtual_machines.yaml",
+        builds_file=servers_file.parent / "builds.yaml",
+        uploads_file=servers_file.parent / "uploads.yaml",
+        builds_dir=base_dir / data["builds_dir"] if data.get("builds_dir") else jobs_dir.parent / "builds",
+        builds_letter=parse_builds_letter(data.get("builds_letter")),
+        vm_shares_file=servers_file.parent / "vm_shares.yaml",
+        vm_storages_file=servers_file.parent / "vm_storages.yaml",
         storage_roots=storage_roots,
         storage_error=storage_error,
         machine=parse_machine(data.get("machine"), os.environ.get("OMNIACLI_USER")),
@@ -2970,6 +3102,13 @@ def parse_sso_networks(data) -> tuple:
         except ValueError as exc:
             raise ConfigError(f"sso.private_networks: {item!r} is not a network (10.0.0.0/8, 192.0.2.7/32)") from exc
     return tuple(found)
+
+
+def parse_builds_letter(value) -> str:
+    letter = str(value or "W").strip().rstrip(":").upper()
+    if len(letter) != 1 or letter not in "DEFGHIJKLMNOPQRSTUVWXYZ":
+        raise ConfigError(f"builds_letter: a drive letter from D to Z, not {value!r}")
+    return letter
 
 
 def logs_dir_of(jobs_dir: Path) -> Path:

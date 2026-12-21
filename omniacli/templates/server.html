@@ -234,7 +234,9 @@ dialog.sd { --dialog-w: 560px; }
     {# the rare ones: More #}
     {% set show_psql = can_act and not scoped and inst.plugin.db_shell(inst) and (own_user_shells or not inst.plugin.db_shell_as_service(inst)) %}
     {% set show_terminal = can_act and not scoped and inst.plugin.container_shell is defined %}
-    {% set shells = can_act and not scoped and (own_user_shells or sandbox_shells or show_psql or show_terminal) %}
+    {% set app_shell = inst.plugin.app_shell(inst) %}
+    {% set show_app = can_act and not scoped and app_shell and (own_user_shells or not inst.plugin.app_shell_as_service(inst)) %}
+    {% set shells = can_act and not scoped and (own_user_shells or sandbox_shells or show_psql or show_terminal or show_app) %}
     {% set others = [] %}{% for group, found in buttons[inst.key].items() if group not in core_groups and found %}{% set _x = others.append(group) %}{% endfor %}
     {% set server_wide = server_buttons.values() | select | list and view == "test" and not is_staging %}
     {% set delete_staging = is_staging and is_admin_here and stagings.workspace %}
@@ -310,6 +312,7 @@ dialog.sd { --dialog-w: 560px; }
         {% if inst.claude_dir %}<a class="button" href="{{ base }}/claude" target="_blank" rel="noopener" title="{{ _('A shell of the user running OmniaCLI in {path}, running claude', path=inst.claude_dir) }}">{{ icon("terminal") }}Claude</a>{% endif %}
         {% endif %}
         {% if show_terminal %}<a class="button" href="{{ base }}/terminal" target="_blank" rel="noopener" title="{{ _('A shell in the Odoo container of the instance, as its user odoo, in its repositories of addons: odoo shell, pip, the files of the modules.') }}">{{ icon("terminal") }}{{ _("Terminal") }}</a>{% endif %}
+        {% if show_app %}<a class="button" href="{{ base }}/app" target="_blank" rel="noopener" title="{{ _("{shell} on {database}: Python with the instance's environment (env); what you commit (env.cr.commit()) stays in the database", shell=app_shell[0], database=inst.plugin.describe(inst).database or _("the instance")) }}">{{ icon("terminal") }}{{ app_shell[0] }}</a>{% endif %}
         {% if show_psql %}<a class="button" href="{{ base }}/psql" target="_blank" rel="noopener" title="{{ _('psql on {database}, as the instance connects to it', database=inst.plugin.describe(inst).database or _('the database')) }}">{{ icon("terminal") }}psql</a>{% endif %}
         {% endif %}
         {% set delete_instance = not is_staging and view == "production" and is_admin_here and stagings and stagings.workspace %}
@@ -350,6 +353,57 @@ dialog.sd { --dialog-w: 560px; }
 
 {% if is_busy %}{% set running_job = busy_job[inst.key] %}
 <div class="job-band" role="status">{{ _("Job running:") }} {% if running_job %}<a href="{{ prefix }}/jobs/{{ running_job.id }}">{{ tr(running_job.title) }}</a>{% endif %} — {{ _("the buttons come back when it ends.") }}</div>
+{% endif %}
+{% if demo %}
+<section class="panel" style="margin-bottom: var(--sp-16)">
+  <div class="server-head" style="padding: 0; border: 0">
+    <h2 style="margin-top: 0">{{ _("Demo database") }}</h2>
+    {% if demo.url %}<div class="actions" style="margin: 0">
+      <form method="post" action="{{ demo.url }}" data-confirm-danger
+            data-confirm="{{ "Drop database " ~ demo.database ~ " of " ~ server.name ~ " with its filestore and make it again from nothing (" ~ demo.modules | join(", ") ~ ")?" }}">
+        <button class="danger" {% if busy.values() | select | list %}disabled title="{{ _('A job is running') }}"{% endif %}>{{ icon("restart") }}{{ _("Recreate now") }}</button></form>
+    </div>{% endif %}
+  </div>
+  <p class="muted" style="margin-top: 0">Database {{ demo.database }} is dropped with its filestore and made again from nothing at these times; the new one has the user admin with password admin.</p>
+  <dl>
+    <dt>{{ _("When") }}</dt><dd><span class="mono">{{ demo.cron }}</span> <span class="muted">next {{ demo.next | join(", ") }}</span></dd>
+    <dt>{{ _("Modules") }}</dt><dd class="mono">{{ demo.modules | join(", ") }}</dd>
+    <dt>{{ _("Demo data") }}</dt><dd>{{ "yes" if demo.demo_data else "no" }}</dd>
+    <dt>{{ _("Language") }}</dt><dd>{{ demo.language or "English" }}</dd>
+    <dt>{{ _("Last run") }}</dt><dd>{% if demo.last %}{{ demo.last.time | replace("T", " ") }} ({{ demo.last.trigger }}){% if demo.last.job %} <a href="{{ prefix }}/jobs/{{ demo.last.job }}">job</a>{% endif %}{% if demo.last.message %} <span class="muted">{{ demo.last.message }}</span>{% endif %}{% else %}<span class="muted">none since OmniaCLI started</span>{% endif %}</dd>
+  </dl>
+  {% if demo.save_url %}{% from "_demo.html" import demo_fields with context %}
+  <details id="demo-edit-box">
+    <summary>{{ _("Change these settings") }}</summary>
+    <p class="muted">The database made again next has them: at the next time above, or now with
+      <em>Save and recreate now</em>. A module installed from Odoo's Apps in the meantime is gone at the next run.</p>
+    {{ demo_fields("demo-edit") }}
+    <div id="demo-edit-error" role="alert" class="banner" hidden></div>
+    <div class="actions">
+      <button type="button" data-demo-save>{{ _("Save") }}</button>
+      <button type="button" class="danger" data-demo-save="recreate" {% if busy.values() | select | list %}disabled title="{{ _('A job is running') }}"{% endif %}>{{ _("Save and recreate now") }}</button>
+    </div>
+  </details>
+  <script>
+  (function () {
+    OmniaDemo.fill("demo-edit", {{ {"cron": demo.cron, "modules": demo.modules, "demo_data": demo.demo_data, "language": demo.language} | tojson }});
+    const errorBox = document.getElementById("demo-edit-error");
+    for (const button of document.querySelectorAll("[data-demo-save]")) {
+      button.onclick = async () => {
+        const recreate = button.dataset.demoSave === "recreate";
+        if (recreate && !await window.omniaAsk({{ ("Drop database " ~ demo.database ~ " of " ~ server.name ~ " with its filestore and make it again from nothing with these settings?") | tojson }})) return;
+        errorBox.hidden = true;
+        const resp = await fetch({{ demo.save_url | tojson }}, {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({demo: OmniaDemo.read("demo-edit"), recreate})});
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) { errorBox.textContent = data.error || data.detail || ("Error " + resp.status); errorBox.hidden = false; return; }
+        location.href = data.job ? {{ (prefix ~ "/jobs/") | tojson }} + data.job : location.href;
+      };
+    }
+  })();
+  </script>
+  {% endif %}
+</section>
 {% endif %}
 {% if (children or child_form) and view != "test" %}
 <section class="panel" style="margin-bottom: var(--sp-16)" id="env-children">

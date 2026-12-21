@@ -44,6 +44,26 @@
   </table>
   </div>
 </section>
+<section class="panel">
+  <h2 style="margin-bottom: 4px">{{ _("Types of virtual machine") }}</h2>
+  <p class="muted" style="margin: 0 0 12px">{{ _("A type of virtual machine (Virtual machines page) is a plugin too, of a contract of its own: entry point group") }} <span class="mono">{{ vm_group }}</span>, {{ _("VM type API") }} <span class="mono">{{ vm_api_version }}</span>.</p>
+  <div class="scroll">
+  <table>
+    <tr><th scope="col">{{ _("Type") }}</th><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("From") }}</th><th scope="col">{{ _("Machines") }}</th></tr>
+    {% for info in vm_found or [] %}
+    <tr>
+      <td class="mono">{{ info.name }}</td>
+      <td>{{ info.plugin.label if info.plugin else "" }}</td>
+      <td>{% if info.plugin %}<span class="badge ok">{{ _("Loaded") }}</span>{% set why = info.plugin.available() if info.plugin.available is callable else info.plugin.available %}{% if why %}<br><span class="muted">{{ _("not usable here:") }} {{ why }}</span>{% endif %}{% else %}<span class="badge warn">{{ _("Disabled") }}</span><br><span class="error">{{ tr(info.error) }}</span>{% endif %}</td>
+      <td>{{ info.source }}{% if info.version %} <span class="mono">{{ info.version }}</span>{% endif %}<br><span class="muted mono">{{ info.target }}</span></td>
+      <td>{{ (vm_count or {}).get(info.name, 0) }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">{{ _("No types.") }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</section>
 {% if missing %}
 <section class="panel">
   <h2 style="margin-bottom: 12px">{{ _("Servers without their plugin") }}</h2>

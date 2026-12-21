@@ -17,7 +17,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from ..plugin_api import Instance, Job, JobFailed, as_user, base_env, capture, login_answer, run
+from ..plugin_api import (DEMO_ODOO_MAJORS, Instance, Job, JobFailed, as_user, base_env, capture,
+                          check_unknown_odoo_modules, login_answer, odoo_demo_option, run)
 
 # pip may build packages from source (psycopg2, lxml...)
 PIP_TIMEOUT = 1800
@@ -52,6 +53,12 @@ RENEW_SCRIPT = Path(__file__).with_name("renew_expiration.py")
 # and made again, the filestore left as it is)
 LOAD_SQL_SCRIPT = Path(__file__).with_name("load_sql.py")
 SQL_ERRORS_MARK = "OMNIACLI_SQL_ERRORS="
+# what the venv's python runs to drop a demo server's database with its
+# filestore (Odoo's own drop)
+DROP_SCRIPT = Path(__file__).with_name("drop_database.py")
+# the Odoo versions whose database a demo server makes again from nothing
+DEMO_MAJORS = DEMO_ODOO_MAJORS
+demo_option = odoo_demo_option
 # what click-odoo runs around a module update: a neutralized database keeps
 # its crons off
 CRON_GUARD_SCRIPT = Path(__file__).with_name("cron_guard.py")
@@ -449,6 +456,42 @@ async def update_chosen_modules(job: Job, instance: Instance, modules: list[str]
             raise JobFailed(f"Odoo does not know the modules {ignored}: nothing updated for them")
 
 
+async def drop_database(job: Job, instance: Instance) -> None:
+    """The instance's database dropped with its filestore (drop_database.py,
+    Odoo's own drop), as the user the instance runs as."""
+    opts = instance.options
+    env = odoo_env(instance)
+    job.log(f"--- drop database {opts.database} and its filestore")
+    with _staged_script(DROP_SCRIPT, "omniacli-drop-") as script:
+        await run(job, as_user(instance.run_as, [opts.venv_bin / "python", script, opts.odoo_config,
+                                                 opts.database], env), env=env, timeout=600)
+
+
+async def init_database(job: Job, instance: Instance, major: int, modules: list[str], demo_data: bool,
+                        language: str) -> None:
+    """odoo-bin -i <modules> --stop-after-init on a database that is not
+    there: odoo-bin makes it (Odoo 18 to 20 cli/server.py), base first.
+    --workers=0 and --no-http: the HTTP port stays closed."""
+    bad = [m for m in modules if not ADDON_NAME.fullmatch(m)]
+    if not modules or bad:
+        raise JobFailed(f"invalid module list: {', '.join(bad) or 'empty'}")
+    odoo_bin = find_odoo_bin(instance)
+    if odoo_bin is None or not odoo_bin.is_file():
+        raise JobFailed("odoo-bin not found: set odoo_bin in the instance configuration")
+    opts = instance.options
+    job.log(f"--- database {opts.database}: install {', '.join(modules)}, "
+            + ("with" if demo_data else "without") + " demo data"
+            + (f", language {language}" if language else ""))
+    cmd = [opts.venv_bin / "python", odoo_bin, "-c", opts.odoo_config, "-d", opts.database,
+           "-i", ",".join(modules), demo_option(major, demo_data), "--stop-after-init", "--workers=0",
+           "--no-http", logfile_to_stdout(major)]
+    if language:
+        cmd.append(f"--load-language={language}")
+    first_line = len(job.lines)
+    await run(job, as_user(instance.run_as, cmd))
+    check_unknown_odoo_modules(job, first_line)
+
+
 def process_command(instance: Instance) -> tuple[list[str], Path]:
     """odoo-bin as OmniaCLI starts it (restart type process), in its folder."""
     odoo_bin = find_odoo_bin(instance)
@@ -495,6 +538,38 @@ async def install_requirements(job: Job, venv_bin: Path, odoo_bin: Path | None,
         raise JobFailed("no requirements.txt next to odoo-bin nor in the repositories")
     job.log("--- requirements: " + ", ".join(str(f) for f in files))
     await pip_install(job, venv_bin, [arg for f in files for arg in ("-r", str(f))], run_as)
+
+
+# one requirement as pip takes it, without options, URLs, files or markers:
+# a name, its extras, its version specifiers (lxml, requests[socks],
+# xlrd==1.2.0, lxml>=4,<5); the commas of extras and specifiers are its own
+_PIP_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_PIP_SPEC = r"(?:~=|===|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+_PIP_REQUIREMENT = re.compile(
+    rf"\s*({_PIP_NAME}(?:\s*\[\s*{_PIP_NAME}(?:\s*,\s*{_PIP_NAME})*\s*\])?"
+    rf"(?:\s*{_PIP_SPEC}(?:\s*,\s*{_PIP_SPEC})*)?)\s*(?:,|$)")
+
+
+def pip_requirements(text: str) -> list[str]:
+    """The requirements of a text that separates them by commas, without
+    spaces and each once; ValueError naming what is not one."""
+    found, pos = [], 0
+    while pos < len(text.rstrip()):
+        match = _PIP_REQUIREMENT.match(text, pos)
+        if match is None or match.end() == pos:
+            rest = text[pos:].strip()
+            raise ValueError(rest.split(",")[0].strip() or rest)
+        requirement = re.sub(r"\s+", "", match.group(1))
+        if requirement not in found:
+            found.append(requirement)
+        pos = match.end()
+    return found
+
+
+async def install_packages(job: Job, venv_bin: Path, packages: list[str], run_as: str | None = None) -> None:
+    """pip install the packages chosen in the venv."""
+    job.log(f"--- {', '.join(packages)} in {venv_bin}" + (f" as {run_as}" if run_as else ""))
+    await pip_install(job, venv_bin, packages, run_as)
 
 
 async def install_cli(job: Job, venv_bin: Path, run_as: str | None = None) -> None:

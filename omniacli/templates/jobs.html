@@ -7,6 +7,7 @@
     <h1>{{ _("Jobs") }}</h1>
     <p>{{ _("Every pull, update, backup and restart, with who started it and how it ended.") }}</p>
   </div>
+  {% if is_admin and not scoped %}<div class="actions"><a class="button" href="{{ prefix }}/recipes">{{ _("Recipes") }}</a><a class="button" href="{{ prefix }}/flows">{{ _("Flows") }}</a></div>{% endif %}
 </div>
 <section class="panel">
   <form class="actions job-filter" method="get" action="{{ prefix }}/jobs" style="margin: 0 0 12px">
@@ -14,9 +15,18 @@
       <option value="">{{ _("All servers") }}</option>
       {% for name in servers %}<option value="{{ name }}" {% if name == server %}selected{% endif %}>{{ name }}</option>{% endfor %}
     </select>
+    {% if machines or machine %}<select name="machine" aria-label="{{ _('Virtual machine') }}" onchange="this.form.submit()">
+      <option value="">{{ _("All machines") }}</option>
+      {% for name in machines %}<option value="{{ name }}" {% if name == machine %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      {% if machine and machine not in machines %}<option value="{{ machine }}" selected>{{ machine }}</option>{% endif %}
+    </select>{% endif %}
+    {% if kinds %}<select name="kind" aria-label="{{ _('Kind') }}" onchange="this.form.submit()">
+      <option value="">{{ _("All kinds") }}</option>
+      {% for key, label in kinds.items() %}<option value="{{ key }}" {% if key == kind %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>{% endif %}
     <input type="search" name="q" value="{{ q }}" placeholder="{{ _('Search title, user, error…') }}" aria-label="{{ _('Search title, user, error…') }}">
     <button aria-label="{{ _('Search the jobs') }}" title="{{ _('Shows the jobs of the chosen server whose title, user or error has the text written') }}">{{ _("Search") }}</button>
-    {% if server or q %}<a class="button" href="{{ prefix }}/jobs" title="{{ _('Shows all the jobs again') }}">{{ _("Clear") }}</a>{% endif %}
+    {% if server or q or machine or kind %}<a class="button" href="{{ prefix }}/jobs" title="{{ _('Shows all the jobs again') }}">{{ _("Clear") }}</a>{% endif %}
   </form>
   <p class="muted" style="margin: 0 0 10px">{% if total == 1 %}{{ _("1 job") }}{% else %}{{ _("{count} jobs", count=total) }}{% endif %}{% if total > jobs | length %}, {{ _("the last {count} shown", count=jobs | length) }}{% endif %}.</p>
   {% include "_jobs_table.html" %}

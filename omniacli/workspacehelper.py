@@ -4,6 +4,7 @@
 
     omniacli workspace-helper disk <workspace> <storage> <size in GB>
     omniacli workspace-helper create <workspace> <storage> <instance> <template> <values as JSON>
+    omniacli workspace-helper create-demo <workspace> <storage> <instance> <template> <values as JSON>
     omniacli workspace-helper remove <workspace> <storage> <instance>
     omniacli workspace-helper drop <workspace> <storage>
     omniacli workspace-helper limits <workspace> <cpus> <memory in GB>
@@ -87,7 +88,8 @@ systemd slice /etc/systemd/system/omniacli_<workspace>.slice (CPUQuota of
 templates put every service in (cgroup_parent: ${SLICE}); written again
 with other limits, they apply to the containers running.
 
-create: an instance of the workspace from a template, production and test,
+create: an instance of the workspace from a template, production and test
+(create-demo: its test only, a demo instance),
 each a compose project <storage>/<workspace>/<instance>/<role> of root's
 (compose.yaml of the template, .env of its checked values and of what this
 helper makes: ports on 127.0.0.1, the database password, the project's
@@ -1902,7 +1904,8 @@ def replica_refused(template_name: str, remote: dict | None) -> str | None:
     return None
 
 
-def create(name: str, storage: str, instance: str, template_name: str, values_json: str) -> dict:
+def create(name: str, storage: str, instance: str, template_name: str, values_json: str,
+           demo: bool = False) -> dict:
     disk_image, mount = workspace(name, storage)
     _name("instance", instance)
     if not mounted(disk_image, mount):
@@ -1922,7 +1925,10 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     # the roles made: production alone (an instance with its stagings), or
     # both as before; not given, both (an OmniaCLI of before asking)
     roles = given.pop(ROLES_KEY, list(ROLES))
-    if not isinstance(roles, list) or "production" not in roles or not set(roles) <= set(ROLES):
+    if demo:
+        # a demo instance (a demo server has no production, docs/environments.md): its test only
+        roles = ["test"]
+    if not isinstance(roles, list) or ("production" not in roles and not demo) or not set(roles) <= set(ROLES):
         raise HelperError(f"{ROLES_KEY} is a list of roles with production in it ({', '.join(ROLES)})")
     roles = [r for r in ROLES if r in roles]
     # asked of a template of before (no service to catch it): not caught, said in the answer
@@ -1953,6 +1959,8 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     # on the machine's cluster (AD-001): the production alone, a name unique
     # on the cluster, its socket; the cluster must be there already
     machine = None
+    if demo and (template.on_machine or remote):
+        raise HelperError("a demo instance has its own database in its own project")
     if template.on_machine:
         if roles != ["production"]:
             raise HelperError("an instance on the machine's cluster has its production only: its copies are stagings")
@@ -2133,6 +2141,8 @@ def conf(name: str, storage: str, instance: str, role: str, spec_json: str) -> d
     if not isinstance(spec, dict):
         raise HelperError("the configuration is a JSON object {repositories, parameters, debug, bounds}")
     project = folder / role
+    if not (project / ".env").is_file():
+        raise HelperError(f"instance {instance} has no {role}")
     state = role_state(project)
     repos = spec.get("repositories", state["repositories"])
     if not isinstance(repos, list) or not all(isinstance(r, str) and REPOSITORY.fullmatch(r) for r in repos):
@@ -2296,10 +2306,17 @@ def _env(project: Path) -> dict[str, str]:
 
 def instances_on_disk(mount: Path) -> list[str]:
     """The instances of a mounted workspace: <instance>/production/.env (its
-    test, <instance>/test/.env, is there or not: roles_on_disk)."""
+    test, <instance>/test/.env, is there or not: roles_on_disk), or the test
+    alone of a demo instance."""
     return sorted(p.name for p in mount.iterdir()
                   if WORKSPACE_NAME.fullmatch(p.name) and not p.is_symlink() and p.is_dir()
-                  and (p / "production" / ".env").is_file())
+                  and ((p / "production" / ".env").is_file() or (p / "test" / ".env").is_file()))
+
+
+def instances_with_roles(mount: Path) -> dict[str, tuple[str, ...]]:
+    """{instance: its roles on disk} of a mounted workspace (a demo instance has its test only)."""
+    found = instances_on_disk(mount)
+    return roles_on_disk(mount, found)
 
 
 def roles_on_disk(mount: Path, instances: list[str]) -> dict[str, tuple[str, ...]]:
@@ -6157,7 +6174,14 @@ def db_empty(name: str, storage: str, instance: str) -> dict:
 STREAMS = frozenset({"tree-list", "tree-read", "db-dump"})
 
 
+def create_demo(name: str, storage: str, instance: str, template_name: str, values_json: str) -> dict:
+    """A demo instance: its test only (a demo server has no production; its
+    database is made by the demo job, docs/environments.md)."""
+    return create(name, storage, instance, template_name, values_json, demo=True)
+
+
 ACTIONS = {"disk": (disk, 3), "drop": (drop, 2), "limits": (limits, 3), "create": (create, 5), "remove": (remove, 3),
+           "create-demo": (create_demo, 5),
            "tree-list": (tree_list, 4), "tree-read": (tree_read, 4), "tree-write": (tree_write, 4),
            "tree-prune": (tree_prune, 4), "machine-db-arrive": (machine_db_arrive, 2),
            "machine-db-replica-stop": (machine_db_replica_stop, 2), "db-dump": (db_dump, 3), "db-restore": (db_restore, 3),

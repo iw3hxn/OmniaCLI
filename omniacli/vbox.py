@@ -34,6 +34,8 @@ first, then the whole job against a real template, the link answering
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import datetime
 import json
 import os
@@ -164,6 +166,13 @@ class Machine:
     nics: dict[int, tuple[str, str]] = field(default_factory=dict)
     template: dict | None = None
     managed: dict | None = None
+    # how far its Guest Additions are up: 0 none or not yet, 1 the kernel
+    # module, 2 the service guestcontrol needs, 3 the desktop's (seen 3 on a
+    # running Windows 11 VM, VirtualBox 7.0.26; a stopped VM has no value)
+    guest_level: int = 0
+    # when it entered its state (showvminfo VMStateChangeTime, UTC): for a
+    # running VM, when it started; None when VBoxManage gives none
+    state_since: datetime.datetime | None = None
 
     @property
     def stopped(self) -> bool:
@@ -208,7 +217,17 @@ def machine_from_info(info: dict[str, str], template: str | None, managed: str |
     return Machine(uuid=info.get("UUID", ""), name=info.get("name", ""), state=info.get("VMState", ""),
                    ostype=info.get("ostype", ""), cpus=number("cpus"), memory_mb=number("memory"),
                    folder=str(Path(cfg).parent) if cfg else "", disk=disk, nics=nics,
-                   template=_mark(template), managed=_mark(managed))
+                   template=_mark(template), managed=_mark(managed),
+                   guest_level=number("GuestAdditionsRunLevel"),
+                   state_since=state_time(info.get("VMStateChangeTime", "")))
+
+
+def state_time(text: str) -> datetime.datetime | None:
+    """VMStateChangeTime ("2026-12-12T18:53:57.287000000", UTC, nanoseconds) as an aware datetime."""
+    try:
+        return datetime.datetime.fromisoformat(text[:19]).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
 
 
 async def extradata(vm: str, key: str) -> str | None:
@@ -226,20 +245,70 @@ async def set_extradata(vm: str, key: str, value: dict | None) -> None:
         await vbox("setextradata", vm, key, json.dumps(value, sort_keys=True))
 
 
+async def all_extradata(vm: str) -> dict[str, str]:
+    """Every mark of the VM, read at once."""
+    found = {}
+    for line in (await vbox("getextradata", vm, "enumerate")).splitlines():
+        key, sep, value = line.removeprefix("Key: ").partition(", Value: ")
+        if sep:
+            found[key] = value.strip()
+    return found
+
+
+# a page that shows many machines reads each once (read_once)
+_read_once: contextvars.ContextVar[dict | None] = contextvars.ContextVar("vbox_read_once", default=None)
+
+
+@contextlib.contextmanager
+def read_once():
+    """Within it, machine() reads a VM once: the page's other reads of it
+    (by name or by uuid) get the same answer. Only around building one
+    answer, never around an action, which must see the VM as it is now."""
+    token = _read_once.set({})
+    try:
+        yield
+    finally:
+        _read_once.reset(token)
+
+
+async def _read_machine(vm: str) -> Machine:
+    info, marks = await asyncio.gather(vbox("showvminfo", vm, "--machinereadable"), all_extradata(vm))
+    return machine_from_info(parse_machine_readable(info), marks.get(TEMPLATE_KEY), marks.get(VM_KEY))
+
+
 async def machine(vm: str) -> Machine:
-    info = parse_machine_readable(await vbox("showvminfo", vm, "--machinereadable"))
-    return machine_from_info(info, await extradata(vm, TEMPLATE_KEY), await extradata(vm, VM_KEY))
+    seen = _read_once.get()
+    if seen is None:
+        return await _read_machine(vm)
+    if vm not in seen:
+        seen[vm] = asyncio.ensure_future(_read_machine(vm))
+    found = await seen[vm]
+    for key in (found.name, found.uuid):
+        seen.setdefault(key, seen[vm])
+    return found
+
+
+async def start_vm(m: Machine) -> None:
+    """Started without a window."""
+    await vbox("startvm", m.uuid, "--type", "headless")
+
+
+async def stop_vm(m: Machine, how: str) -> None:
+    """how: shutdown (the power button: the guest shuts down by itself) or
+    poweroff (the plug pulled out)."""
+    await vbox("controlvm", m.uuid, "acpipowerbutton" if how == "shutdown" else "poweroff")
 
 
 async def machines() -> list[Machine]:
     """Every VM of this user; one that vanished meanwhile is left out."""
-    found = []
-    for name, uuid in parse_list(await vbox("list", "vms")):
+    async def one(uuid: str) -> Machine | None:
         try:
-            found.append(await machine(uuid))
+            return await machine(uuid)
         except VBoxError:
-            continue
-    return sorted(found, key=lambda m: m.name.lower())
+            return None
+
+    found = await asyncio.gather(*(one(uuid) for _, uuid in parse_list(await vbox("list", "vms"))))
+    return sorted((m for m in found if m is not None), key=lambda m: m.name.lower())
 
 
 async def disk_capacity_mb(path: str) -> tuple[int, str]:
@@ -253,6 +322,71 @@ async def disk_capacity_mb(path: str) -> tuple[int, str]:
         elif key.strip() == "Storage format":
             fmt = value.strip()
     return capacity, fmt
+
+
+async def disk_sizes(path: str) -> tuple[int, int, str]:
+    """A disk's capacity and the space its file takes on the host, in
+    bytes, and its format (showmediuminfo: "Capacity", "Size on disk", MB)."""
+    info = await vbox("showmediuminfo", "disk", path)
+    found = {}
+    for line in info.splitlines():
+        key, _, value = line.partition(":")
+        m = re.match(r"\s*(\d+)", value)
+        if key.strip() in ("Capacity", "Size on disk") and m:
+            found[key.strip()] = int(m.group(1)) * 1048576
+        elif key.strip() == "Storage format":
+            found["format"] = value.strip()
+    return found.get("Capacity", 0), found.get("Size on disk", 0), found.get("format", "")
+
+
+_METRIC = re.compile(r"^(?P<vm>.+?)\s+(?P<metric>CPU/Load/(?:User|Kernel))\s+(?P<values>.*)$")
+
+
+def parse_cpu_load(text: str, vm: str | None = None) -> float | None:
+    """metrics query <vm> CPU/Load/User,CPU/Load/Kernel: the VM process's
+    user and kernel time, percent of the whole host (*verified*, VirtualBox
+    7.0.26: 3.4-5.9% for a process at 40-48% of one core on 12 cores); the
+    last value of each, summed; vm: the VM's name in the answer (None:
+    any but the host's). None: no value (a VM not running)."""
+    total, seen = 0.0, False
+    for line in text.splitlines():
+        m = _METRIC.match(line.strip())
+        if not m or (m.group("vm") != vm if vm else m.group("vm") == "host"):
+            continue
+        values = [v.strip().rstrip("%") for v in m.group("values").split(",") if v.strip()]
+        try:
+            total += float(values[-1]) if values else 0.0
+        except ValueError:
+            continue
+        seen = seen or bool(values)
+    return round(total, 1) if seen else None
+
+
+async def cpu_load(vm: str) -> float | None:
+    """The CPU of the VM (name or UUID) now, percent of the whole host;
+    None when none is measured (it is not running). The answer names the
+    VM by its name whatever it was asked by (*verified*)."""
+    return parse_cpu_load(await vbox("metrics", "query", vm, "CPU/Load/User,CPU/Load/Kernel"))
+
+
+def parse_net_counters(text: str) -> tuple[int, int] | None:
+    """debugvm statistics --pattern /Public/NetAdapter/*: the bytes received
+    and sent by all its adapters (*verified* growing with the traffic,
+    VirtualBox 7.0.26; Net/Rate of metrics stayed 0 B/s on the same VM)."""
+    rx = tx = 0
+    seen = False
+    for value, name in re.findall(r'<Counter c="(\d+)"[^>]*name="/Public/NetAdapter/\d+/(Bytes\w+)"', text):
+        seen = True
+        if name == "BytesReceived":
+            rx += int(value)
+        elif name == "BytesTransmitted":
+            tx += int(value)
+    return (rx, tx) if seen else None
+
+
+async def net_counters(vm: str) -> tuple[int, int] | None:
+    """VBoxError when the VM is not running."""
+    return parse_net_counters(await vbox("debugvm", vm, "statistics", "--pattern", "/Public/NetAdapter/*"))
 
 
 async def template_problems(m: Machine) -> list[str]:
@@ -310,8 +444,8 @@ class Guest:
     """Commands run in a running VM as root through its Guest Additions; the
     password goes in a file of a private folder, never on a command line."""
 
-    def __init__(self, vm: str, password: str, folder: Path):
-        self.vm, self.folder = vm, folder
+    def __init__(self, vm: str, password: str, folder: Path, user: str = GUEST_USER):
+        self.vm, self.folder, self.user = vm, folder, user
         self.password_file = folder / "guest_password"
         self.set_password(password)
 
@@ -321,7 +455,7 @@ class Guest:
             fh.write(password)
 
     def _auth(self) -> list[str]:
-        return ["--username", GUEST_USER, "--passwordfile", str(self.password_file)]
+        return ["--username", self.user, "--passwordfile", str(self.password_file)]
 
     async def capture(self, exe: str, *args: str, timeout: float = CALL_TIMEOUT) -> tuple[int, str]:
         cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(), "--exe", exe]
@@ -329,11 +463,15 @@ class Guest:
             cmd += ["--", *args]
         return await capture(cmd, timeout=timeout)
 
-    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT) -> None:
-        cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(), "--exe", exe]
+    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT, check: bool = True,
+                  env: dict[str, str] | None = None) -> int:
+        """check False: its exit code, as VBoxManage gives it (guest_exit).
+        env: variables added to the program's environment (--putenv)."""
+        cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(),
+               *[f"--putenv={k}={v}" for k, v in sorted((env or {}).items())], "--exe", exe]
         if args:
             cmd += ["--", *args]
-        await run(job, cmd, timeout=timeout)
+        return await run(job, cmd, timeout=timeout, check=check)
 
     async def copy_to(self, job: Job, files: list[Path], target: str) -> None:
         """The files into a folder of root's only. guestcontrol mkdir is not
@@ -377,6 +515,55 @@ class Guest:
                 raise JobFailed(f"{self.vm}: no Guest Additions answered within {timeout:.0f} s ({last}): "
                                 "are they installed in the template?")
             await asyncio.sleep(POLL)
+
+
+_SHARED_FOLDER = re.compile(r"^Name: '(?P<name>[^']*)', Host path: '(?P<path>[^']*)' "
+                            r"\((?P<kind>[a-z]+) mapping\)(?P<rest>.*)$")
+
+
+def parse_shared_folders(text: str) -> list[dict]:
+    """The shared folders in showvminfo's human output (the machine-readable
+    one leaves out their mount points), as VirtualBox 7.0.26 writes them:
+    Name: 'share', Host path: '/srv/share' (machine mapping), writable,
+    auto-mount, mount-point: 'S:'. Each: name, path, kind (machine or
+    transient), automount, mount_point ("" none)."""
+    found = []
+    for line in text.splitlines():
+        m = _SHARED_FOLDER.match(line.strip())
+        if m:
+            point = re.search(r"mount-point: '([^']*)'", m["rest"])
+            found.append({"name": m["name"], "path": m["path"], "kind": m["kind"],
+                          "automount": "auto-mount" in m["rest"], "mount_point": point.group(1) if point else ""})
+    return found
+
+
+async def shared_folders(vm: str) -> list[dict]:
+    return parse_shared_folders(await vbox("showvminfo", vm))
+
+
+async def add_shared_folder(vm: str, name: str, path: str, letter: str = "") -> None:
+    """A permanent shared folder (the VM stopped). With letter, mounted on
+    it by the Guest Additions at the VM's start (*verified*: a Windows 11
+    guest, VirtualBox 7.0.26, S: seen by guestcontrol's commands too);
+    without, not mounted at all (an auto-mounted folder with no letter takes
+    one the guest picks, and moves the others' letters)."""
+    await vbox("sharedfolder", "add", vm, "--name", name, "--hostpath", path,
+               *(["--automount", f"--auto-mount-point={letter}:"] if letter else []))
+
+
+async def remove_shared_folder(vm: str, name: str) -> None:
+    await vbox("sharedfolder", "remove", vm, "--name", name)
+
+
+def guest_exit(code: int) -> int | None:
+    """What guestcontrol run's exit code says of the program in the guest:
+    0 it succeeded; 32 + its own exit code when it failed (*verified*,
+    VirtualBox 7.0.26, Windows guest: exit 3 -> 35, exit 1 -> 33); None when
+    VBoxManage could not run it at all (1: a program that does not exist,
+    a refused login)."""
+    if code == 0:
+        return 0
+    return code - 32 if code >= 32 else None
 
 
 async def host_only_address(vm: str, mac: str, since: str = "", timeout: float = ADDRESS_TIMEOUT) -> str:

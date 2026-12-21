@@ -210,9 +210,8 @@
                      {unit: "%", minMax: 10, format: fmt, tip: (p) => `${p.cpu}%`});
   }
   $("range").onchange = charts;
-  refresh(); charts();
-  setInterval(refresh, 5000);
-  setInterval(charts, 30000);
+  OmniaPoll.every(5000, refresh, {always: true});
+  OmniaPoll.every(30000, charts, {always: true});
 })();
 </script>
 {% endblock %}

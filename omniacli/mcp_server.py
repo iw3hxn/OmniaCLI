@@ -35,15 +35,18 @@ from .logtail import last_lines
 from .plugin_api import ActionRefused
 from .metrics import Sampler
 from .scheduler import AutoUpdater
+from .virtualmachines import MachineRefused
 
 MAX_WAIT = 600  # seconds a tool may wait for its job
 _RECORD = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+ \d+ (\w+) ")
 
 INSTRUCTIONS = """OmniaCLI deploys services (Odoo and the other types of its plugins) from git.
-Each server is one environment, its stage production, test or develop; a
-test or develop server names its production (parent), into which its
-commits are merged. A production's one instance is its role "production", a
-test or develop server's its role "test" (a server of before may hold both).
+Each server is one environment, its stage production, test, develop or demo;
+a test or develop server names its production (parent), into which its
+commits are merged; a demo server (Odoo) has none, its database is made
+again from nothing at the times of its demo cron. A production's one
+instance is its role "production", a test, develop or demo server's its role
+"test" (a server of before may hold both).
 Naming a production with role "test" reaches its only test server; a test
 or develop server with role "production" reaches its production. Read with list_servers,
 server_status, read_log, list_jobs, get_job, pending_updates. The only action
@@ -139,7 +142,15 @@ The names of this OmniaCLI (admin token): portal_status, portal_publish
 certificate: a job), portal_passkeys (the passkeys' domain, their RP ID,
 with confirm when passkeys of before would stop working),
 portal_panel_second_factor (a user's second step on the staff's panel,
-required by default)."""
+required by default).
+With an admin token, the virtual machines of OmniaCLI (its Virtual machines
+page): list_machines (state, commands), machine_action (start, shutdown,
+restart, poweroff), run_machine_command (one of a machine's named commands)
+and run_machine_script (a program of the machine by its path, once). Each is
+a job of the machine, queued behind its other jobs: a command on a stopped
+machine starts it first, and it is shut down after 10 minutes with no
+command. Follow a job with get_job; it fails when the program exits with a
+code other than 0."""
 
 
 def _instructions() -> str:
@@ -158,6 +169,9 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # a production's backup asks the admin role, never a CI token's (apiguard.production_refusal)
               "backup": "developer",
               "read_server": "admin", "add_draft_server": "admin",
+              # as the Virtual machines page: admins only
+              "list_machines": "admin", "machine_action": "admin",
+              "run_machine_command": "admin", "run_machine_script": "admin",
               "restart_instance": "developer", "start_instance": "developer", "stop_instance": "developer",
               "list_actions": "developer", "run_action": "developer", "verify_backup": "developer",
               "full_archive": "developer", "stop_job": "developer",
@@ -234,7 +248,8 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close",
                "keep_link_destinations", "restore_offsite_copy", *WORKSPACE_ADMIN_TOOLS, *INSTANCE_TOOLS}
 # the tools of the machine's tokens only: a workspace's token never reaches them
-MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
+MACHINE_TOOLS = {"read_server", "add_draft_server", "list_machines", "machine_action", "run_machine_command",
+                 "run_machine_script", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
                  "move_status", "move_instance", "move_back", *CENTRAL_TOOLS,
                  "destinations_status", "set_default_destination",
@@ -244,13 +259,13 @@ MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools"
 # the tools of a move asked of the home of a placed instance, never of the machine it is on (its move is the home's)
 HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 # the tools a CI's token never uses, whatever its role (apiguard.machine_refusal): not in its list
-NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
+NOT_FOR_CI = {"list_machines", "machine_action", "run_machine_command", "run_machine_script", "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
               "set_default_destination", "profiling_status", "profiling_open", "profiling_close",
               "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS, *INSTANCE_TOOLS}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
-NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
+NOT_FOR_LIMITED = {"list_machines", "machine_action", "run_machine_command", "run_machine_script", "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
                    *CENTRAL_TOOLS, *WORKSPACE_ADMIN_TOOLS,
                    # a new instance is the whole workspace's (the page's New instance, capabilities.WHOLE_TOOLS)
                    "create_instance"}
@@ -388,7 +403,7 @@ def _rpc_server(body: bytes) -> str:
 def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampler: Sampler,
                authenticator: Authenticator, access_log: AccessLog, add_draft,
                link_call=None, uptime=None, restores: dict | None = None,
-               api: dict | None = None) -> tuple[Route, object]:
+               api: dict | None = None, machines_of=None, machine_job=None) -> tuple[Route, object]:
     """The /mcp route and the session manager to run in the app's lifespan.
     add_draft(name, data): the app's own way to add a draft server;
     link_call(link, user, role, payload): a JSON-RPC payload to the /mcp of
@@ -397,8 +412,13 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     PUT a database to) and restore (a new instance from it); api: what MCP
     shares with the REST API (guard: its rate limit and idempotency keys,
     by_hand(instance): a production, not a staging; staging, deploys and
-    deploy_back: the app's code of the pages)."""
-    server = MCPServer(name="OmniaCLI", instructions=_instructions())
+    deploy_back: the app's code of the pages).
+    machines_of() and machine_job(name, what, source, payload, user): the
+    Virtual machines page's own (app.machine_job), raising MachineRefused."""
+    # no subscriptions/listen: the tools never change while OmniaCLI runs, and
+    # a client would keep that answer open for as long as it runs, which held
+    # every stop of OmniaCLI; without it the client is told not to ask it
+    server = MCPServer(name="OmniaCLI", instructions=_instructions(), subscriptions=False)
     api = api or {}
     guard = api.get("guard")
     # OAuth (oauth.py): challenge(scope, error) is the WWW-Authenticate of a 401, audience(scope, name)
@@ -569,8 +589,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     @server.tool()
     def list_servers(ctx: Context) -> list[dict]:
         """Every configured server: type (odoo...), status (active or draft),
-        stage (production, test, develop), parent (the production of a test
-        or develop server), children (a production's test and develop
+        stage (production, test, develop, demo), parent (the production of a
+        test or develop server), demo (a demo server's cron, modules,
+        demo_data, language), children (a production's test and develop
         servers), its instances with what its plugin tells (Odoo: database)
         and how the service is restarted, and the drafts' problems (or a
         missing plugin)."""
@@ -578,6 +599,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             {
                 "name": srv.name, "type": srv.type, "status": srv.status, "incomplete": srv.error,
                 "stage": srv.stage, "parent": srv.parent,
+                "demo": srv.demo.to_dict() if srv.demo else None,
                 "children": [c.name for c in settings.children(srv.name)],
                 "instances": {
                     role: {**described(ctx, i), "restart": i.restart.type,
@@ -600,6 +622,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if srv is None or not srv.active or not sees(ctx, server_name):
             raise ToolError(f"No active server {server_name}")
         result = {"stage": srv.stage, "parent": srv.parent,
+                  "demo": srv.demo.to_dict() if srv.demo else None,
                   "children": [c.name for c in settings.children(srv.name)]}
         for role, inst in srv.instances.items():
             repos = await asyncio.gather(*(ops.repository_status(r) for r in inst.repositories))
@@ -819,13 +842,16 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
 
     @server.tool()
     async def add_draft_server(server_name: str, ctx: Context, production: dict | None = None,
-                               test: dict | None = None, stage: str = "", parent: str = "") -> dict:
+                               test: dict | None = None, stage: str = "", parent: str = "",
+                               demo: dict | None = None) -> dict:
         """(admin token) Add a new server as a draft: it is not live, has no
         actions and no auto update until an administrator runs Test & activate
         on the web interface. One environment: a production gives production,
         a test or develop server gives test, its stage ("test" when left out,
-        or "develop") and parent (its production's server name). production
-        and test take the fields read_server gives. A draft may be saved
+        or "develop") and parent (its production's server name); a demo
+        server (Odoo 18 to 20) gives test, stage "demo", no parent, and demo:
+        {cron, modules (a list), demo_data, language}. production and test
+        take the fields read_server gives. A draft may be saved
         incomplete: then the answer has error, which says what to fix on the
         web form."""
         need(ctx, "add_draft_server")
@@ -840,6 +866,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             data["stage"] = stage or "test"
             if parent:
                 data["parent"] = parent
+        if demo is not None:
+            if data.get("stage") != "demo":
+                raise ToolError("demo settings are for a demo server only: give test and stage demo")
+            data["demo"] = demo
         try:
             srv = await add_draft(server_name, data)
         except ConfigError as exc:
@@ -848,6 +878,62 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if srv.error:
             result["error"] = srv.error
         return result
+
+    async def machine_tool(ctx: Context, tool: str, name: str, what: str, wait_seconds: int,
+                           payload: dict | None = None) -> dict:
+        need(ctx, tool)
+        if machine_job is None:
+            raise ToolError("This OmniaCLI has no virtual machines")
+        try:
+            job = await machine_job(name, what, f"mcp: {caller(ctx)}", payload, caller(ctx))
+        except MachineRefused as exc:
+            raise ToolError(str(exc)) from None
+        await _wait(job, wait_seconds)
+        return _job_dict(job, tail=50)
+
+    @server.tool()
+    async def list_machines(ctx: Context) -> list[dict]:
+        """(admin token) The virtual machines: type, state (stopped,
+        running, ...), ready (it takes commands), busy (a job of it runs),
+        error (why it cannot be used), its commands (name, label, script,
+        args, timeout), can_run, can_poweroff, account (the user its commands
+        run as; empty: none saved, they fail)."""
+        need(ctx, "list_machines")
+        if machines_of is None:
+            return []
+        try:
+            return await machines_of()
+        except MachineRefused as exc:
+            raise ToolError(str(exc)) from None
+
+    @server.tool()
+    async def machine_action(machine: str, action: str, ctx: Context, wait_seconds: int = 0) -> dict:
+        """(admin token) start, shutdown, restart or poweroff a virtual
+        machine, as a job of it. A shutdown or restart first waits until it
+        has been running its minimum time (a VirtualBox VM: 180 s by
+        default); poweroff is at once. Waits up to wait_seconds (max 600)
+        for the job; follow it with get_job otherwise."""
+        return await machine_tool(ctx, "machine_action", machine, action, wait_seconds)
+
+    @server.tool()
+    async def run_machine_command(machine: str, command: str, ctx: Context, wait_seconds: int = 0) -> dict:
+        """(admin token) Run one of a virtual machine's named commands
+        (list_machines gives them), as a job of it: a stopped machine is
+        started first, and shut down after 10 minutes with no command. Its output is the job's log;
+        it fails when the program exits with a code other than 0. Waits up
+        to wait_seconds (max 600); follow it with get_job otherwise."""
+        return await machine_tool(ctx, "run_machine_command", machine, "run", wait_seconds,
+                                  {"command": command})
+
+    @server.tool()
+    async def run_machine_script(machine: str, script: str, ctx: Context, args: str = "",
+                                 timeout: int = 3600, wait_seconds: int = 0) -> dict:
+        """(admin token) Run a program or script of a virtual machine once,
+        by its full path in the machine; args one line split as a shell
+        does; timeout in seconds (1 to 86400). As run_machine_command
+        otherwise."""
+        return await machine_tool(ctx, "run_machine_script", machine, "script", wait_seconds,
+                                  {"script": script, "args": args, "timeout": timeout})
 
     @server.tool()
     async def dev_setup(server_name: str, ctx: Context, role: str = "test") -> dict:

@@ -48,10 +48,15 @@ from . import sqldump as _sqldump
 from .composehelper import TOOLS as COMPOSE_TOOLS
 from .config import ROLES, SERVER_NAME, USER_NAME, ConfigError, Instance, Repository, Server
 from .jobs import Job, JobFailed
+from .virtualmachines import Backup, Command, VirtualMachine
 
 # the version of this contract; a plugin declares the one it was written for
 PLUGIN_API = 1
 ENTRY_POINT_GROUP = "omniacli.plugins"
+# the types of virtual machine (VmType): a contract of their own, with its
+# own version, found by their own entry point group
+VM_TYPE_API = 1
+VM_ENTRY_POINT_GROUP = "omniacli.vm_types"
 
 # what a plugin may run its programs with: output to the job, quietly, as
 # another user, and the environment OmniaCLI runs programs with
@@ -84,6 +89,9 @@ __all__ = [
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "login_answer", "UPDATE_TOOLTIP",
     "is_sql_dump", "sql_dump_problem",
+    "DEMO_ODOO_MAJORS", "odoo_demo_option", "check_unknown_odoo_modules",
+    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VmHost", "VmShare", "VM_STATES", "VirtualMachine",
+    "Backup", "Command",
 ]
 
 
@@ -101,6 +109,35 @@ def system_user() -> str:
         return pwd.getpwuid(os.getuid()).pw_name
     except (ImportError, KeyError):
         return os.environ.get("USER", "omniacli")
+
+
+# the Odoo versions whose database a demo server makes again from nothing,
+# natively or in Docker (their demo options and drop functions checked
+# 2026-12-09)
+DEMO_ODOO_MAJORS = (18, 19, 20)
+# what Odoo writes, and then exits 0, for a module it does not know (the
+# same in Odoo 18, 19 and 20, odoo/modules/loading.py)
+_UNKNOWN_MODULES = "invalid module names, ignored: "
+
+
+def odoo_demo_option(major: int, demo_data: bool) -> str:
+    """The option of a new Odoo database's demo data. Odoo 18 loads them
+    unless --without-demo names modules: empty, they are loaded; Odoo 19 and
+    20 load none unless --with-demo. Either wins over the config file
+    (checked 2026-12-09 with their own parse_config and a config file saying
+    the opposite)."""
+    if major <= 18:
+        return "--without-demo=" if demo_data else "--without-demo=all"
+    return "--with-demo" if demo_data else "--without-demo"
+
+
+def check_unknown_odoo_modules(job: Job, first_line: int) -> None:
+    """JobFailed when the job's log from first_line on has Odoo's warning
+    about modules it does not know (odoo -i ignores them and exits 0)."""
+    for line in job.lines[first_line:]:
+        if _UNKNOWN_MODULES in line:
+            ignored = line.split(_UNKNOWN_MODULES, 1)[1].strip()
+            raise JobFailed(f"Odoo does not know the modules {ignored}: they are not installed")
 
 
 ERROR, WARNING = "error", "warning"
@@ -332,6 +369,9 @@ class ServicePlugin(ABC):
     # True: restore() also takes a plain SQL dump (pg_dump --format=plain,
     # its name ends in .sql, sqldump.py), besides a backup zip
     restores_sql: bool = False
+    # True: recreate_database makes an instance's database again from
+    # nothing, and the type's servers may be demo servers (stage demo)
+    has_demo_database: bool = False
 
     # --- what every plugin does ----------------------------------------
 
@@ -408,6 +448,15 @@ class ServicePlugin(ABC):
         folder (the zip) and places each path on its disk. Raise JobFailed
         when it cannot be told."""
         raise JobFailed(f"{self.label} has no room check of a restore")
+
+    async def recreate_database(self, job: Job, instance: Instance, modules: list[str], demo_data: bool,
+                                language: str) -> None:
+        """A demo server's database made again from nothing (has_demo_database):
+        stop the instance, drop its database and its files, make a new one with
+        modules installed, with the type's demo data or without, in language
+        (empty: the type's default), start the instance. Raise
+        JobFailed when it cannot be done."""
+        raise NotImplementedError
 
     async def restore(self, job: Job, instance: Instance, backup_zip: Path, options: dict) -> None:
         """Load a file of backup (made here or by a linked instance) into the
@@ -534,6 +583,18 @@ class ServicePlugin(ABC):
         "login", "name", "home"} (home: the path the browser opens after);
         {"error": text} when it cannot. Only for a type that overrides it."""
         raise NotImplementedError
+    def app_shell(self, instance: Instance) -> tuple[str, str, dict] | None:
+        """The application's own console, on a page like psql's (Odoo:
+        odoo-bin shell): (the name of its button, the command the login shell
+        runs, found by its PATH, the environment it gets). None: the instance
+        has none."""
+        return None
+
+    def app_shell_as_service(self, instance: Instance) -> bool:
+        """Whether that console runs as OmniaCLI's own user: it runs any code
+        as that user, so a server does not open it. A plugin says False only
+        when it runs as somebody else."""
+        return True
 
     def own_user_code(self, instance: Instance) -> str | None:
         """On a server, what of the instance's code runs as OmniaCLI's own
@@ -768,7 +829,7 @@ async def restore_fetched(job: Job, instance: Instance, backup_zip: Path, option
 
 
 ASYNC_METHODS = ("checks", "after_pull", "backup", "backup_choices", "backup_estimate", "restore_room", "restore",
-                 "before_start", "stop_serving", "start_serving", "dev_setup", "discover", "login_session")
+                 "recreate_database", "before_start", "stop_serving", "start_serving", "dev_setup", "discover", "login_session")
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
@@ -842,3 +903,226 @@ def parts_problems(plugin: ServicePlugin) -> list[str]:
 # what "Update modules" does, said on the button of every plugin that has it
 UPDATE_TOOLTIP = ("Updates the Odoo modules in the database (odoo -u): the ones you name, or the changed ones "
                   "when none is named; a backup first when the instance asks it. It downloads no code.")
+# --- the types of virtual machine (virtualmachines.py) -----------------------
+
+# the states a type reports, whatever its own words: stopped (and may be
+# started), running, a change under way, paused, missing (the machine the
+# settings name does not exist), unknown (it cannot be read now)
+VM_STATES = ("stopped", "starting", "running", "stopping", "paused", "missing", "unknown")
+
+
+@dataclass
+class VmState:
+    state: str  # one of VM_STATES
+    # the type's own words, shown next to it ("saved", "aborted", an error)
+    detail: str = ""
+    # it takes commands now (running, and its guest answers)
+    ready: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class VmUsage:
+    """What a running machine uses now, for its row on the Dashboard."""
+
+    # percent of the whole CPU of the computer it runs on (all its cores)
+    cpu: float | None = None
+    # bytes received and sent by its network adapters since it started:
+    # counters, the core makes rates of them
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+
+
+@dataclass(frozen=True)
+class VmShare:
+    """A shared space of OmniaCLI as a machine gets it (vmshares.py): its
+    name, its folder on this computer, its drive letter ("" none)."""
+    name: str
+    path: str
+    letter: str = ""
+
+
+class VmHost(ABC):
+    """What OmniaCLI gives a type of virtual machine that runs commands."""
+
+    @abstractmethod
+    def credentials(self, key: str) -> dict | None:
+        """The account saved for key (the type's credentials_key): {user,
+        password}; None when none is saved."""
+
+    @property
+    @abstractmethod
+    def private_dir(self) -> Path:
+        """A folder readable by OmniaCLI's user only, for the files a
+        command needs for a moment (a password file); the type removes
+        what it puts there."""
+
+
+class VmType(ABC):
+    """A type of virtual machine: a VirtualBox VM, a Docker container... A
+    package declares it with an entry point of the group
+    "omniacli.vm_types"; OmniaCLI makes one object of the class, without
+    arguments, and calls it for every machine of that type.
+
+    start, shutdown, restart and poweroff run in a job of the machine (its
+    log, its stop) and return when done: start when the machine takes
+    commands, shutdown and poweroff when it is stopped; JobFailed with the
+    reason otherwise."""
+
+    # the type, as virtual_machines.yaml names it: lower case letters,
+    # digits and _, at most 32
+    name: str = ""
+    # the name shown to people
+    label: str = ""
+    # the VM_TYPE_API this type was written for
+    api_version: int = 0
+    # True: its commands run as an account of the machine, whose user and
+    # password the machine form asks (kept by OmniaCLI, readable by its
+    # owner only, under credentials_key); default_user fills the form
+    uses_credentials: bool = False
+    default_user: str = ""
+
+    def available(self) -> str | None:
+        """Why no machine of this type can be used on this computer (a
+        program missing); None: they can."""
+        return None
+
+    @abstractmethod
+    def parse_options(self, data: dict, where: str) -> Any:
+        """The type's own settings of a machine, from its whole mapping
+        (the core's keys are type, label, backup); ConfigError when they
+        cannot be used, its message starting with where."""
+
+    def options_to_dict(self, options: Any) -> dict:
+        """The type's keys as the file keeps them (parse_options again
+        gives the same options)."""
+        return dict(options) if isinstance(options, dict) else {}
+
+    def fields(self) -> list[Field]:
+        """The type's settings in the machine form (their keys: those of
+        parse_options)."""
+        return []
+
+    def lock_keys(self, vm: VirtualMachine) -> list[str]:
+        """More job keys of the machine besides its own (vm/<name>): what
+        else its jobs must not run beside (the same VM under another
+        page)."""
+        return []
+
+    def describe(self, vm: VirtualMachine) -> str:
+        """One line on what the machine is, for its row."""
+        return ""
+
+    @abstractmethod
+    async def state(self, vm: VirtualMachine) -> VmState:
+        """Its state now; it never raises: what cannot be read is unknown."""
+
+    @abstractmethod
+    async def start(self, job: Job, vm: VirtualMachine) -> None:
+        """Start it, and wait until it takes commands."""
+
+    @abstractmethod
+    async def shutdown(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
+        """Ask it to shut down by itself, and wait until it is stopped.
+        host: OmniaCLI's (always given by OmniaCLI), for a type that shuts
+        its machine down from inside, with the account saved for it."""
+
+    async def restart(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
+        """Shut down (when it runs), then start."""
+        now = await self.state(vm)
+        if now.state in ("running", "paused", "starting"):
+            await self.shutdown(job, vm, host)
+        await self.start(job, vm)
+
+    async def poweroff(self, job: Job, vm: VirtualMachine) -> None:
+        """Stop it at once, as pulling the plug; can_poweroff says whether
+        the type can."""
+        raise JobFailed(f"A machine of type {self.name} cannot be powered off")
+
+    @property
+    def can_poweroff(self) -> bool:
+        return type(self).poweroff is not VmType.poweroff
+
+    async def run_command(self, job: Job, vm: VirtualMachine, host: VmHost, script: str, args: list[str],
+                          timeout: float, env: dict[str, str] | None = None) -> None:
+        """Run script (its full path in the machine) with args in the
+        running machine, its output into the job; JobFailed when it cannot
+        run or exits with an error. env: variables added to its environment.
+        can_run_commands says whether the type can."""
+        raise JobFailed(f"A machine of type {self.name} runs no commands")
+
+    @property
+    def can_run_commands(self) -> bool:
+        return type(self).run_command is not VmType.run_command
+
+    async def apply_shares(self, job: Job, vm: VirtualMachine, shares: list[VmShare]) -> None:
+        """Attach exactly these shared spaces of OmniaCLI to the machine
+        (each a folder of this computer, letter its drive letter in a Windows
+        guest or ""), and detach those of OmniaCLI it no longer sees; the
+        machine's other shares are left alone. OmniaCLI calls it on a
+        stopped machine, before it starts it. can_share says whether the
+        type can."""
+        raise JobFailed(f"A machine of type {self.name} has no shared spaces")
+
+    @property
+    def can_share(self) -> bool:
+        return type(self).apply_shares is not VmType.apply_shares
+
+    async def credentials_key(self, vm: VirtualMachine) -> str:
+        """Under which key its account is kept (a VirtualBox VM: its UUID,
+        so that the VMs OmniaCLI made from a template need none typed)."""
+        return f"machine:{vm.name}"
+
+    async def usage(self, vm: VirtualMachine) -> VmUsage | None:
+        """What it uses now; None: not running, or the type cannot say.
+        Called every few seconds: it must be quick, and never raise."""
+        return None
+
+    async def disks(self, vm: VirtualMachine) -> list[dict]:
+        """Its disks for the disk widget (_disk.html): {label, title, used,
+        total}, bytes. Called about once a minute; never raises."""
+        return []
+
+    def self_test(self) -> list[str]:
+        """What keeps the type from working at all; empty: nothing."""
+        return []
+
+
+VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff", "usage", "disks", "run_command",
+                    "credentials_key", "apply_shares")
+
+
+def vm_type_problems(cls) -> list[str]:
+    """What keeps cls from being a type of virtual machine; empty when it is one."""
+    if not (inspect.isclass(cls) and issubclass(cls, VmType)):
+        return [f"{cls!r} is not a subclass of omniacli.plugin_api.VmType"]
+    problems = []
+    missing = sorted(getattr(cls, "__abstractmethods__", ()))
+    if missing:
+        problems.append(f"does not implement {', '.join(missing)}")
+    if cls.api_version != VM_TYPE_API:
+        problems.append(f"written for VM type API {cls.api_version!r}, this OmniaCLI has {VM_TYPE_API}")
+    for method in VM_ASYNC_METHODS:
+        if not inspect.iscoroutinefunction(getattr(cls, method)):
+            problems.append(f"{method} must be async def")
+    return problems
+
+
+def vm_parts_problems(vm_type: VmType) -> list[str]:
+    """What is wrong in the fields of a type made from a class that passed
+    vm_type_problems."""
+    problems, keys = [], set()
+    for f in vm_type.fields():
+        if not isinstance(f, Field):
+            problems.append(f"field {f!r} is not a plugin_api.Field")
+            continue
+        if f.key in ("type", "label", "backup"):
+            problems.append(f"field {f.key} is a key of the core")
+        if f.key in keys:
+            problems.append(f"field {f.key} given twice")
+        if f.kind not in ("text", "path", "number", "checkbox", "select"):
+            problems.append(f"field {f.key}: kind {f.kind!r} is not text, path, number, checkbox or select")
+        keys.add(f.key)
+    return problems

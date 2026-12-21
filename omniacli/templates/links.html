@@ -48,7 +48,7 @@
         data-ssh-key="{{ link.ssh.host_key }}" data-fingerprint="{{ s.fingerprint }}"
         {% if link.ssh.relay %}data-relay-host="{{ link.ssh.relay.host }}" data-relay-port="{{ link.ssh.relay.port }}"
         data-relay-key="{{ link.ssh.relay.host_key }}" data-relay-tunnel="{{ link.ssh.relay.tunnel_port }}" data-relay-fingerprint="{{ s.relay_fingerprint }}"{% endif %}{% endif %}>
-      <td><strong><a href="{{ prefix }}/links/{{ link.name }}/">{{ link.name }}</a></strong></td>
+      <td><strong><a href="{{ prefix }}/links/{{ link.name }}/" data-nav>{{ link.name }}</a></strong></td>
       <td class="link-how">{% if link.ssh and link.ssh.relay %}{{ _("Through SSH, behind NAT") }} · <span class="mono">{{ link.ssh.host }}</span>
         <br><span class="mono">{{ _("through the relay {relay}, port {port}", relay=link.ssh.relay.host ~ ("" if link.ssh.relay.port == 22 else ":" ~ link.ssh.relay.port), port=link.ssh.relay.tunnel_port) }}</span>
         {% elif link.ssh %}{{ _("Through SSH") }} · <span class="mono">{{ link.ssh.host }}{% if link.ssh.port != 22 %}:{{ link.ssh.port }}{% endif %}</span>

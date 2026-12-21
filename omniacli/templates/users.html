@@ -53,7 +53,7 @@
     <tr><th scope="col">{{ _("User") }}</th><th scope="col">{{ _("Role") }}</th><th scope="col"></th></tr>
     {% for u in users %}
     <tr data-user="{{ u.name }}" {{ item(u.name ~ " " ~ u.role ~ (" disabled" if u.disabled else "")) }} data-role="{{ u.role }}"
-        data-disabled="{{ 'yes' if u.disabled }}" data-sandbox="{{ u.sandbox_mb }}" data-links="{{ (links_of or {}).get(u.name, []) | join(", ") }}">
+        data-disabled="{{ 'yes' if u.disabled }}" data-sandbox="{{ u.sandbox_mb }}" data-email="{{ u.email }}" data-links="{{ (links_of or {}).get(u.name, []) | join(", ") }}">
       <td><strong>{{ u.name }}</strong>{% if u.name == account %} <span class="muted">({{ _("you") }})</span>{% endif %}
         {% if u.fixed %} <span class="badge" title="{{ _('It is changed in the main configuration file of the machine, not from here') }}">{{ _("main config") }}</span>{% endif %}
         {% if u.disabled %} <span class="badge error" title="{{ _('A disabled user cannot log in; its shells close at once and its sandbox disk is kept') }}">{{ _("disabled") }}</span>{% endif %}
@@ -92,6 +92,25 @@
         <a href="{{ prefix }}/workspaces">{{ _("Workspaces") }}</a></li>
     </ul>
   </details>
+  {% if ban_rule is defined %}
+  <h2 style="margin-top: 24px">{{ _("Banned addresses") }}</h2>
+  <p class="muted">{{ _("{count} wrong logins in a row lock the login of that address and of that user name for {minutes} minutes. An address locked {count} times within a day is banned: every request of it is refused until it is unbanned here (or on the machine: omniacli unban-ip <address>). This machine's own addresses are never banned.", count=ban_rule.after, minutes=ban_rule.lock_minutes) }}</p>
+  <div class="scroll">
+  <table>
+    <tr><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Since") }}</th><th scope="col">{{ _("Last user name tried") }}</th><th scope="col"></th></tr>
+    {% for ip, ban in banned.items() %}
+    <tr data-ip="{{ ip }}">
+      <td class="mono"><strong>{{ ip }}</strong></td>
+      <td>{{ (ban.since or "") | replace("T", " ") }}</td>
+      <td class="mono">{{ ban.user }}</td>
+      <td><button type="button" class="small" data-unban title="{{ _('Its requests are accepted again at once') }}">{{ _("Unban") }}</button></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="4" class="muted">{{ _("No banned addresses.") }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% endif %}
 </section>
 
 <section class="panel tab-panel" data-panel="incoming" hidden>
@@ -183,6 +202,9 @@
         <span class="muted field-help" id="id-password-help"></span></div>
       <span class="label" data-for-user-edit>{{ _("Active") }}</span>
       <div data-for-user-edit><label title="{{ _('A disabled user cannot log in; its shells close at once and its sandbox disk is kept') }}"><input type="checkbox" id="id-active"> {{ _("May log in") }}</label></div>
+      <label for="id-commit-email" data-for-user-commit>{{ _("Commit e-mail") }}</label>
+      <div data-for-user-commit><input type="email" id="id-commit-email" class="mono" autocomplete="off" placeholder="{{ _('none') }}">
+        <span class="muted field-help">{{ _("The author of the commits a flow's repository block makes for this user") }}</span></div>
       {% if sandboxes %}<label for="id-sandbox" data-for-user-sandbox>{{ _("Sandbox (MB)") }}</label>
       <div data-for-user-sandbox><input type="number" id="id-sandbox" class="mono" style="width: 8em" min="{{ sandbox_limits[0] }}" max="{{ sandbox_limits[1] }}" step="1">
         <span class="muted field-help">{{ _("The disk of its shell sandbox on a server ({low}-{high} MB): it grows, it is never made smaller", low=sandbox_limits[0], high=sandbox_limits[1]) }}</span></div>{% endif %}
@@ -335,6 +357,7 @@
     // a user of the machine (not a customer's): active or disabled, and its sandbox
     const machineUser = users && !customer() && $("id-role").value !== "workspace";
     for (const el of dialog.querySelectorAll("[data-for-user-edit]")) el.hidden = !users || !editing || editing === ME;
+    for (const el of dialog.querySelectorAll("[data-for-user-commit]")) el.hidden = !users || !editing;
     for (const el of dialog.querySelectorAll("[data-for-user-sandbox]")) el.hidden = !machineUser;
     for (const el of dialog.querySelectorAll("[data-for-link]")) el.hidden = kind !== "links";
     $("id-workspace-help").textContent = T.customer;
@@ -369,6 +392,7 @@
     $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
     $("id-active").checked = !(row && kind === "users" && row.dataset.disabled);
     $("id-active").dataset.was = $("id-active").checked ? "on" : "off";
+    $("id-commit-email").value = row && kind === "users" ? (row.dataset.email || "") : "";
     if ($("id-sandbox")) {
       // never smaller than it is: its disk grows only
       $("id-sandbox").value = row && kind === "users" ? row.dataset.sandbox : "";
@@ -407,6 +431,7 @@
         body.disabled = !$("id-active").checked;
         if (body.disabled && $("id-active").dataset.was === "on" && !await omniaAsk(T.disableQ.replace("{name}", name), $("id-save"), {danger: true})) return;
       }
+      if (kind === "users" && editing) body.commit_email = $("id-commit-email").value.trim();
       if (kind === "users" && $("id-sandbox") && $("id-sandbox").value) body.sandbox_mb = Number($("id-sandbox").value);
       if (kind === "links") body.user = $("id-acts-as").value;
       if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, neutralized_only: $("id-neutralized-only").checked,
@@ -452,6 +477,14 @@
         + (row.dataset.links ? " " + T.linksNote.replace("{links}", row.dataset.links) : "");
       if (!await omniaAsk(K.deleteQ.replace("{name}", name) + more, button, {danger: true})) return;
       if (await post(button.dataset.delete + "/delete", {name}, errorBox)) location.reload();
+    };
+  }
+  // an address banned after too many locked logins
+  for (const button of document.querySelectorAll("[data-unban]")) {
+    button.onclick = async () => {
+      const ip = button.closest("tr").dataset.ip;
+      if (!await omniaAsk({{ _("Unban {ip}? Its requests are accepted again at once.") | tojson }}.replace("{ip}", ip), button)) return;
+      if (await post("banned/unban", {ip}, errorBox)) location.reload();
     };
   }
   // an invitation: a new link, or revoked with the user who never got in

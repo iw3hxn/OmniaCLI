@@ -105,7 +105,9 @@ class Page:
 
 # the context of the machine's section (index.html, with its Database and SSH access tabs), by name
 INDEX_FIELDS = ("rows", "sections", "total", "q", "machine", "machine_links", "linked_sections", "quick_instance",
-                "jobs", "load_workspaces", "machine_database", "machine_ssh", "audit", "machine_version", "update_need")
+                "jobs", "load_workspaces", "machine_database", "machine_ssh", "audit", "machine_version", "update_need",
+                # the virtual machines' load (virtualmachines.LoadSampler)
+                "dashboard_vms")
 
 # the context of an instance's page (server.html and its partials) its model carries, by name (AD-017 §17.1
 # constraint 1): app.server_context makes it with the live objects, server_model takes each one as plain values
@@ -121,6 +123,8 @@ SERVER_FIELDS = (
     # server, a production's test and develop servers, New test/develop and Delete server, the repositories of a
     # server OmniaCLI made
     "pair", "env_parent", "children", "child_form", "can_delete", "delete_database", "made_here", "repo_roles",
+    # a demo server: its settings, next runs, last run and Recreate now
+    "demo",
 )
 
 # the 12 pages of class A (AD-017 §17.1): a shell whose script reads /api, a context of a few plain values
@@ -136,9 +140,9 @@ PAGES = (
     Page("discover", r"config/discover", "discover.html", ("roles", "stages", "productions")),
     Page("connection", rf"pullers/connections/(?P<name>{_SEGMENT})", "connection.html",
          ("name", "connection", "commands")),
-    Page("shell", rf"servers/(?P<server>{_SEGMENT})/(?P<role>production|test)/(?P<kind>shell|claude|psql|terminal)",
+    Page("shell", rf"servers/(?P<server>{_SEGMENT})/(?P<role>production|test)/(?P<kind>shell|claude|psql|terminal|app)",
          "shell.html", ("instance", "folder", "kind", "command", "stay", "system_user", "shell", "drops",
-                        "drop_days", "drop_max", "sandbox")),
+                        "drop_days", "drop_max", "sandbox", "label")),
     Page("help", r"help", "help.html", ("base_url",)),
     Page("about", r"about", "about.html"),
     Page("settings", r"settings", "settings.html", ("groups",)),
@@ -148,8 +152,8 @@ PAGES = (
     # the 14 pages of class B (slice 4): the pages a customer sees first (AD-018 §18.8), then the others; each
     # model is page_model, drawn from page_view
     Page("account", r"account", "account.html", needs_agent_api=3),
-    Page("jobs", r"jobs", "jobs.html", ("jobs", "total", "servers", "server", "q"), needs_agent_api=3,
-         query=("server", "q")),
+    Page("jobs", r"jobs", "jobs.html", ("jobs", "total", "servers", "server", "q", "machines", "machine", "kinds", "kind"),
+         needs_agent_api=3, query=("server", "q", "machine", "kind")),
     Page("job", rf"jobs/(?P<job_id>{_SEGMENT})", "job.html", ("job", "live", "offers_download"), needs_agent_api=3),
     Page("workspaces", r"workspaces", "workspaces.html",
          ("form", "links", "machine_column", "storage_roots", "storage_error", "templates", "workspaces", "can_create",
@@ -174,7 +178,9 @@ PAGES = (
     Page("tunnels", r"tunnels", "tunnels.html", needs_agent_api=3),
     Page("groups", r"groups", "groups.html", ("lists", "known", "groups_file"), needs_agent_api=3),
     Page("plugins", r"plugins", "plugins.html",
-         ("found", "count", "missing", "api_version", "group", "route_errors", "source", "sudoers", "systemd"),
+         ("found", "count", "missing", "api_version", "group", "route_errors", "source", "sudoers", "systemd",
+          # the types of virtual machine (plugins of a contract of their own), how many VMs each, their contract
+          "vm_found", "vm_count", "vm_api_version", "vm_group"),
          needs_agent_api=3),
     Page("schedules", r"schedules", "schedules.html",
          ("schedules", "targets", "links", "connections", "scripts", "scripts_dir", "schedules_file", "load_error",
@@ -189,11 +195,15 @@ PAGES = (
           "sso", "sso_redirect", "sso_login", "sso_people", "can_mail", "invitation_hours", "servers", "templates",
           "can_create", "docker_missing", "storage_problem", "handover_out", "handover_in", "instances", "sites",
           "relay_links", "relay_text", "tokens", "api_base", "grants", "oauth_reach", "links", "db_links",
-          "credentials", "destinations_count", "instances_left"), needs_agent_api=4),
+          "credentials", "destinations_count", "instances_left",
+          # a demo instance (New instance's Kind), its settings by server, the folders left with no server
+          "has_demo", "demo", "left"), needs_agent_api=4),
     Page("users", r"users", "users.html",
          ("users", "links", "tokens", "api_base", "server_names", "grants", "oauth_reach", "users_file", "roles",
           "user_roles", "min_password", "can_mail", "portal_url", "portal_settable", "central_portal",
-          "invitation_hours", "link_names", "staff_panel", "sandbox_limits", "sandboxes", "link_users", "links_of"),
+          "invitation_hours", "link_names", "staff_panel", "sandbox_limits", "sandboxes", "link_users", "links_of",
+          # the addresses banned after too many locks of their logins, and the rule
+          "banned", "ban_rule"),
          needs_agent_api=4),
     Page("pullers", r"pullers", "pullers.html",
          ("pullers", "links", "pullers_file", "keep_hours", "max_file_mib", "now", "publications", "publications_file",
@@ -455,7 +465,10 @@ def plugin_model(inst: Instance) -> dict:
              "backup_fields": [field_model(f) for f in plugin.backup_fields()],
              "describe": {"database": str((asked(lambda: plugin.describe(inst), None) or {}).get("database") or "")},
              "db_shell": bool(asked(lambda: plugin.db_shell(inst), None)),
-             "db_shell_as_service": bool(asked(lambda: plugin.db_shell_as_service(inst), False))}
+             "db_shell_as_service": bool(asked(lambda: plugin.db_shell_as_service(inst), False)),
+             # the application console (odoo-bin shell): its label only, never its command
+             "app_shell": [found[0]] if (found := asked(lambda: plugin.app_shell(inst), None)) else None,
+             "app_shell_as_service": bool(asked(lambda: plugin.app_shell_as_service(inst), False))}
     if hasattr(plugin, "container_shell"):
         # the page asks whether it is defined, never calls it
         found["container_shell"] = True
@@ -533,6 +546,12 @@ class PluginFields(Fields):
 
     def db_shell_as_service(self, *_):
         return self.get("db_shell_as_service")
+
+    def app_shell(self, *_):
+        return self.get("app_shell")
+
+    def app_shell_as_service(self, *_):
+        return self.get("app_shell_as_service")
 
     def backup_fields(self):
         return self.get("backup_fields") or []
@@ -710,6 +729,10 @@ def page_model(name: str, context: dict) -> dict:
             value = [link_model(link) for link in value]
         elif name == "plugins" and field == "found":
             value = [plugin_found_model(i) for i in value]
+        elif name == "plugins" and field == "vm_found":
+            # a type of virtual machine: its label, and why it is not usable here (its available(), "" when it is)
+            value = [{**plugin_found_model(i), "plugin": {"label": i.plugin.label, "available": i.plugin.available() or ""}
+                      if i.plugin is not None else None} for i in value]
         elif name == "plugins" and field == "missing":
             value = [{"name": s.name, "type": s.type, "error": s.error} for s in value]
         elif name == "plugins" and field == "source":
@@ -855,7 +878,8 @@ def form_field(field: Field) -> dict:
 def plugin_types() -> dict:
     """What a server's form offers: the plugins loaded here, with their fields."""
     return {n: {"label": p.label, "has_process": p.has_process, "has_compose": p.has_compose,
-                "has_restore": p.has_restore, "fields": [form_field(f) for f in p.fields()]}
+                "has_restore": p.has_restore,
+                "has_demo_database": p.has_demo_database, "fields": [form_field(f) for f in p.fields()]}
             for n, p in plugins.registry().plugins.items()}
 
 

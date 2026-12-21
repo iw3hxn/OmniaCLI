@@ -98,6 +98,9 @@ command of the caller's, and runs docker with an environment of its own:
     psql <database service> <db>         psql, on the caller's terminal, as the
                                          image's postgres (never root: its \\!
                                          runs commands)
+    odoo-shell <odoo service> <db>       odoo shell, on the caller's terminal,
+                                         as the container's own user (never
+                                         root: it runs any Python code)
     init <odoo service> <db> <modules> [<language>]
                                          odoo -d <db> -i <modules>
                                          --stop-after-init, without demo data
@@ -523,7 +526,7 @@ MODULES_INFO_QUERY = (
     "'author', m.author, 'license', m.license, 'depends', coalesce((SELECT json_agg(d.name ORDER BY d.name) "
     "FROM ir_module_module_dependency d WHERE d.module_id = m.id), '[]'::json)) "
     "FROM ir_module_module m ORDER BY m.name")
-WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update", "psql", "init", "link-filestore", "login",
+WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update", "psql", "odoo-shell", "init", "drop", "link-filestore", "login",
                   "setup", "options", "image", "verify", "pip-freeze",
                   "pg-report", "pg-terminate", "pg-mail", "pg-space", "neutralize", "pip-requirements", "terminal",
                   "mail-list", "mail-get", "mail-clear", "pg-settings", "pg-set", "pg-reset", "db-restart",
@@ -567,6 +570,9 @@ REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
 LANGUAGE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
+# the demo data options init takes (plugin_api.odoo_demo_option: Odoo 18's
+# first two, 19's and 20's last two); none: --without-demo=all
+DEMO_OPTIONS = ("--without-demo=all", "--without-demo=", "--with-demo", "--without-demo")
 # where click-odoo-contrib and what it needs are, next to this venv, which
 # only root writes (the helper itself is there): pure Python, mounted read
 # only into a container of the Odoo service for click-odoo-update
@@ -651,6 +657,10 @@ SCRIPTS = {
     "stream-dump": ODOO_DB + 'exec python3 -c "$OMNIACLI_STREAM_DUMP" "$@"',
     "dump-no-filestore": ODOO_DB + 'f="$(mktemp /tmp/omniacli-dump-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                    'odoo db dump --no-filestore "$1" "$f" >&2 && cat "$f"',
+    # Odoo's own drop (the database and its filestore); a database that is
+    # not there is no error (odoo db drop of Odoo 18 and 19 exits 1 for it)
+    "drop": ODOO_DB + 'if psql -d postgres -Atl | cut -d "|" -f 1 | grep -qxF -- "$1"; '
+                      'then exec odoo db drop "$1"; else echo "No database $1: nothing to drop"; fi',
     "load": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                       'cat > "$f"; odoo db load --force "$1" "$f"',
     "load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
@@ -756,6 +766,9 @@ SCRIPTS = {
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
                         'exec python3 -m pip install --user --break-system-packages --disable-pip-version-check '
                         '--no-warn-script-location -r "$f"; else echo "$1 has no requirements.txt"; fi',
+    # --workers=0: with workers, Odoo's prefork server would bind the HTTP
+    # port the running Odoo holds (Odoo 18 to 20 service/server.py)
+    "odoo-shell": ODOO_DB + 'exec odoo shell -d "$1" --workers=0',
 }
 # a project on the machine's cluster (machinedb.py): its database actions
 # run in its Odoo service as the environment's own role (the PG* Odoo has),
@@ -1094,6 +1107,18 @@ def legacy_env() -> tuple[str, str]:
     return "-e", "OMNIACLI_LEGACY=" + LEGACY_SCRIPT.read_text(encoding="utf-8")
 
 
+def odoo_shell_options(project: Path, service_name: str) -> tuple[str, ...]:
+    """odoo shell runs any Python code as the container's user: never root,
+    which an Odoo image without a USER would give. Refused for it."""
+    done = subprocess.run(compose(project, "exec", "-T", service_name, "id", "-u"),
+                          env=ENV, cwd=project, capture_output=True, text=True)
+    if done.returncode:
+        raise HelperError(f"cannot ask {service_name} who it runs as: {done.stderr.strip()}")
+    if done.stdout.strip() in ("", "0"):
+        raise HelperError(f"{service_name} runs as root: odoo shell is not opened, it would run Python as root")
+    return ()
+
+
 def commands(project: Path, action: str, args: list[str], major: int | None = None) -> list[list[str]]:
     """The docker compose commands of an action, its arguments checked;
     major: the Odoo of the image (odoo_major()), for the flag of an action
@@ -1192,20 +1217,33 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         return [_script(name, prefix + "pg-modules", _database(args[1]),
                         MODULES_QUERY if action == "modules" else MODULES_INFO_QUERY, options=options)]
     if action == "init":
-        # init <odoo service> <database> <modules> [<language>]: a new database,
-        # in a container of its own (the image's entrypoint gives the connection)
-        if len(args) not in (3, 4):
-            raise HelperError("usage: init <service> <database> <modules> [<language>]")
+        # init <odoo service> <database> <modules> [<language>] [<demo option>]:
+        # a new database, in a container of its own (the image's entrypoint
+        # gives the connection); no demo option: without demo data
+        usage = f"usage: init <service> <database> <modules> [<language>] [{' | '.join(DEMO_OPTIONS)}]"
+        if len(args) not in (3, 4, 5):
+            raise HelperError(usage)
         modules = args[2].split(",")
         if not all(MODULE.fullmatch(m) for m in modules):
             raise HelperError(f"{args[2]!r} is not a list of module names")
-        if args[3:] and not LANGUAGE.fullmatch(args[3]):
-            raise HelperError(f"{args[3]!r} is not a language, as it_IT")
+        rest = args[3:]
+        demo = rest.pop() if rest and rest[-1] in DEMO_OPTIONS else None
+        if len(rest) > 1:
+            raise HelperError(usage)
+        if rest and not LANGUAGE.fullmatch(rest[0]):
+            raise HelperError(f"{rest[0]!r} is not a language, as it_IT")
         if major == OPENERP_MAJOR:
-            return openerp_commands(project, action, [args[0], args[1], ",".join(modules), *args[3:]])
+            return openerp_commands(project, action, [args[0], args[1], ",".join(modules), *rest])
         return [["run", "--rm", "-T", service(project, args[0]), "odoo", "-d", _database(args[1]),
-                 "-i", ",".join(modules), "--stop-after-init", without_demo(major), "--no-http",
-                 *(["--load-language", args[3]] if args[3:] else [])]]
+                 "-i", ",".join(modules), "--stop-after-init", demo or without_demo(major), "--no-http",
+                 *(["--load-language", rest[0]] if rest else [])]]
+    if action == "drop":
+        # drop <odoo service> <database>: the database and its filestore, in a
+        # container of its own (the service is stopped)
+        if len(args) != 2:
+            raise HelperError("usage: drop <service> <database>")
+        return [["run", "--rm", "-T", "--entrypoint", "sh", service(project, args[0]), "-c", SCRIPTS["drop"],
+                 "sh", _database(args[1])]]
     if action == "login":
         # login <odoo service> <database> users|<user id>: in the running
         # service, as its user (Odoo's sessions are its files)
@@ -1277,6 +1315,12 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError("usage: psql <service> <database>")
         name, prefix, options = db_target(project, args[0], terminal=True)
         return [_script(name, prefix + "psql", _database(args[1]), options=options)]
+    if action == "odoo-shell":
+        # odoo-shell <odoo service> <database>: on a terminal, the web shell's
+        if len(args) != 2:
+            raise HelperError("usage: odoo-shell <service> <database>")
+        name = service(project, args[0])
+        return [_script(name, "odoo-shell", _database(args[1]), options=odoo_shell_options(project, name))]
     if action == "neutralize":
         # neutralize <odoo service> <database>: in a container of its own
         if len(args) != 2:

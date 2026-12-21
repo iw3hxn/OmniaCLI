@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import config, moduleupload, ops, stacktemplates, templatestore, workspacehelper
+from . import config, moduleupload, ops, stacktemplates, templatestore, workspacehelper, workspaceweb
 from .config import OMNIACLI_COMMAND, Workspace, environment_names, generated_names
 from .jobs import Job, JobFailed
 from .ops import capture, run
@@ -55,6 +55,10 @@ def storage_path(ws: Workspace) -> Path:
     """The root path the workspace's storage is bound on: what root uses, so
     what OmniaCLI reads and writes too (README, Workspaces)."""
     return Path(config.bound_root(ws.storage))
+
+
+# the type of every server a workspace's instance is (omniacli/docker)
+SERVER_TYPE = "docker"
 
 
 def server_name(ws: Workspace, instance: str) -> str:
@@ -113,13 +117,17 @@ async def apply_limits(job: Job, ws: Workspace) -> dict:
 
 
 async def create_instance(job: Job, ws: Workspace, instance: str, template: stacktemplates.Template,
-                          values: dict[str, str], setup: dict | None = None, remote: dict | None = None) -> dict:
+                          values: dict[str, str], setup: dict | None = None, remote: dict | None = None,
+                          demo: config.DemoSettings | None = None, logs_dir: Path | None = None) -> dict:
     """The disk, the project of its production, its database, started: the
     server's data for the servers file (its production, type docker). The
     copies to try things on are stagings beside it (stagings.py), not a
     test of its own. setup: the admin's password and
     the company's country of the new database (compose-helper setup), as the
-    New instance dialog asks them; never in the job's log."""
+    New instance dialog asks them; never in the job's log. With demo
+    settings a demo instance: its test only, its database made by the demo
+    job itself (the plugin's recreate_database, as its cron does), the
+    server of stage demo."""
     if not ws.storage or not ws.limits.get("disk_gb"):
         raise JobFailed(f"workspace {ws.name} has no storage or no disk limit: the machine's admins set them")
     # the connection of a database of another machine may come among the values (the app's make_instance)
@@ -129,7 +137,7 @@ async def create_instance(job: Job, ws: Workspace, instance: str, template: stac
     job.log(f"--- the disk of workspace {ws.name} ({ws.limits['disk_gb']:g} GB, in {ws.storage})")
     await _helper(job, "disk", ws.name, ws.storage, str(int(ws.limits["disk_gb"])))
     await apply_limits(job, ws)
-    job.log(f"--- instance {instance} from template {template.name} {template.version}")
+    job.log(f"--- {'demo ' if demo else ''}instance {instance} from template {template.name} {template.version}")
     if template.build is not None:
         # an image built on the machine (OpenERP 6.1): the first time from the template's build context, by the root
         # helper, its log in the job's; a later creation finds it there
@@ -138,29 +146,51 @@ async def create_instance(job: Job, ws: Workspace, instance: str, template: stac
     if setup and template.off.get("setup"):
         job.log(f"WARNING: {template.off['setup']}")
         setup = None
+    if demo:
+        # made again from nothing at its times: no password asked, no database of another machine
+        setup = remote = None
     # a database of another machine (AD-003): its connection on the helper's input, said without its password
     if remote:
         job.log(f"--- its database is {remote.get('database')} on {remote.get('host')}:{remote.get('port')}, "
                 f"as {remote.get('user')}, over TLS verified against the CA given")
         if remote.get("replica"):
             job.log("--- its read replica is %s:%s: Odoo reads from it and writes to the database" % tuple(remote["replica"]))
-    made = await _helper(job, "create", ws.name, ws.storage, instance, template.name,
-                         json.dumps({**values, "_roles": ["production"],
-                                     **({workspacehelper_remote_key(): "-"} if remote else {})}),
-                         input=json.dumps(remote).encode() if remote else None)
+    if demo:
+        made = await _helper(job, "create-demo", ws.name, ws.storage, instance, template.name, json.dumps(values))
+    else:
+        made = await _helper(job, "create", ws.name, ws.storage, instance, template.name,
+                             json.dumps({**values, "_roles": ["production"],
+                                         **({workspacehelper_remote_key(): "-"} if remote else {})}),
+                             input=json.dumps(remote).encode() if remote else None)
+    data = {
+        "type": SERVER_TYPE,
+        **{role: {"database": made["database"], "odoo_service": made["odoo_service"],
+                  "db_service": made["db_service"], "http_port": info["http_port"], "update_modules": True,
+                  # production: a backup before every update of its code or modules
+                  "backup_before_update": role == "production",
+                  "restart": {"type": "compose", "service": info["folder"], "sudo": True}, "repositories": []}
+           for role, info in made["roles"].items()},
+    }
+    if demo:
+        data = {**data, "stage": "demo", "demo": demo.to_dict()}
     try:
-        modules = values.get("INIT_MODULES") or "base"
-        language = values.get("INIT_LANG") or ""
-        for role, info in made["roles"].items():
-            job.log(f"--- {role}: database {made['database']} with {modules}")
-            await run(job, compose(info["folder"], "init", made["odoo_service"], made["database"], modules,
-                                   *([language] if language else [])), timeout=INIT_TIMEOUT)
-            await run(job, compose(info["folder"], "start"), timeout=HELPER_TIMEOUT)
-            if setup:
-                said = (["the admin's password"] if setup.get("password") else []) + \
-                    ([f"the country {setup['country']}"] if setup.get("country") else [])
-                job.log("--- " + " and ".join(said))
-                await _setup(job, info["folder"], made["odoo_service"], made["database"], setup)
+        if demo:
+            name = server_name(ws, instance)
+            test = config.parse_servers({name: data}, logs_dir)[name].test
+            await test.plugin.recreate_database(job, test, list(demo.modules), demo.demo_data, demo.language)
+        else:
+            modules = values.get("INIT_MODULES") or "base"
+            language = values.get("INIT_LANG") or ""
+            for role, info in made["roles"].items():
+                job.log(f"--- {role}: database {made['database']} with {modules}")
+                await run(job, compose(info["folder"], "init", made["odoo_service"], made["database"], modules,
+                                       *([language] if language else [])), timeout=INIT_TIMEOUT)
+                await run(job, compose(info["folder"], "start"), timeout=HELPER_TIMEOUT)
+                if setup:
+                    said = (["the admin's password"] if setup.get("password") else []) + \
+                        ([f"the country {setup['country']}"] if setup.get("country") else [])
+                    job.log("--- " + " and ".join(said))
+                    await _setup(job, info["folder"], made["odoo_service"], made["database"], setup)
     except BaseException:
         job.log(f"--- the creation failed: instance {instance} removed")
         await run(job, helper("remove", ws.name, ws.storage, instance), check=False, timeout=HELPER_TIMEOUT)
@@ -169,15 +199,7 @@ async def create_instance(job: Job, ws: Workspace, instance: str, template: stac
         job.log("The new database has the user admin with the password chosen in the form.")
     else:
         job.log("The new database has the user admin with password admin: change it at the first login.")
-    return {
-        "type": "docker",
-        **{role: {"database": made["database"], "odoo_service": made["odoo_service"],
-                  "db_service": made["db_service"], "http_port": info["http_port"], "update_modules": True,
-                  # production: a backup before every update of its code or modules
-                  "backup_before_update": role == "production",
-                  "restart": {"type": "compose", "service": info["folder"], "sudo": True}, "repositories": []}
-           for role, info in made["roles"].items()},
-    }
+    return data
 
 
 async def _setup(job: Job, folder: str, odoo_service: str, database: str, setup: dict) -> None:
@@ -460,6 +482,50 @@ async def own_certificate(ws: Workspace, certificate: str, key: str) -> tuple[bo
 
 def instance_folder(ws: Workspace, instance: str) -> Path:
     return storage_path(ws) / ws.name / instance
+
+
+def published_urls(workspaces: dict[str, Workspace], servers) -> dict[str, str]:
+    """{instance key: https://<its first name>}: the instances the nginx
+    site of their workspace serves with https now (the site as the root
+    helper last wrote it, its certificate there). An instance not served
+    yet (no domain, no certificate, names changed and not published again)
+    is left out: localhost stays its link."""
+    found = {}
+    for ws in workspaces.values():
+        if not ws.domain:
+            continue
+        try:
+            text = (workspacehelper.NGINX_SITES / f"omniacli-{ws.name}.conf").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        served = {name for block in text.split("server {") if "listen 443" in block
+                  for match in workspaceweb.SERVER_NAME.finditer(block) for name in match.group(1).split()}
+        roles = {instance: tuple(role for role in ("production", "test")
+                                 if getattr(servers.get(server_name(ws, instance)), role, None) is not None)
+                 for instance in ws.instances() if server_name(ws, instance) in servers}
+        try:
+            sites = config.web_names(ws.domain, roles, ws.main, ws.subdomains)
+        except config.ConfigError:
+            continue
+        for site in sites:
+            if site["names"] and site["names"][0] in served:
+                found[f"{server_name(ws, site['instance'])}/{site['role']}"] = f"https://{site['names'][0]}"
+    return found
+
+
+def left_on_disk(ws: Workspace, servers) -> list[dict] | None:
+    """The instance folders on the workspace's disk that no server holds (a
+    failed creation, a server deleted before): [{instance, server, roles}].
+    The root helper still publishes their names, so they are shown to be
+    removed. None: the disk cannot be read."""
+    if not ws.storage:
+        return []
+    try:
+        found = workspacehelper.instances_with_roles(storage_path(ws) / ws.name)
+    except OSError:
+        return None
+    return [{"instance": instance, "server": server_name(ws, instance), "roles": list(roles)}
+            for instance, roles in found.items() if server_name(ws, instance) not in servers]
 
 
 # a customer's repository: https only, no user or token in it (they are the

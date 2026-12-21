@@ -8,11 +8,11 @@
    script reads it from the cell to see a job change #}
 <div class="scroll">
 <table>
-  <tr><th scope="col">{{ _("Job") }}</th><th scope="col">{{ _("Server") }}</th><th scope="col">{{ _("Status") }}</th><th scope="col">{{ _("Started by") }}</th><th scope="col">{{ _("Created") }}</th><th scope="col">{{ _("Finished") }}</th><th scope="col">{{ _("Duration") }}</th><th scope="col">{{ _("Error") }}</th></tr>
+  <tr><th scope="col">{{ _("Job") }}</th><th scope="col">{{ _("Server / machine") }}</th><th scope="col">{{ _("Status") }}</th><th scope="col">{{ _("Started by") }}</th><th scope="col">{{ _("Created") }}</th><th scope="col">{{ _("Finished") }}</th><th scope="col">{{ _("Duration") }}</th><th scope="col">{{ _("Error") }}</th></tr>
   {% for job in jobs %}
   <tr data-job="{{ job.id }}" data-servers="{{ job.servers | join(' ') }}">
-    <td><a href="{{ prefix }}/jobs/{{ job.id }}">{{ tr(job.title) }}</a></td>
-    <td>{% for name in job.servers %}<a href="{{ prefix }}/jobs?server={{ name | urlencode }}" title="{{ _('Jobs of {name}', name=name) }}">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td><a href="{{ prefix }}/jobs/{{ job.id }}" data-nav>{{ tr(job.title) }}</a></td>
+    <td>{% for name in job.servers %}<a href="{{ prefix }}/jobs?server={{ name | urlencode }}" title="{{ _('Jobs of {name}', name=name) }}">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if job.servers and job.on_machines %}, {% endif %}{% for name in job.on_machines %}<a href="{{ prefix }}/jobs?machine={{ name | urlencode }}" title="{{ _('Jobs of the virtual machine {name}', name=name) }}">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
     <td class="status {{ job.outcome or job.status }} job-status" data-status="{{ job.status }}">{% if job.status == "running" %}{{ runner("mini") }}{% endif %}{{ job_states.get(job.outcome or job.status, job.status) }}</td>
     <td>{{ tr(job.source) }}</td>
     <td class="muted" style="white-space: nowrap; font-variant-numeric: tabular-nums" title="{{ job.created }}">{{ when(job.created) }}</td>
@@ -21,7 +21,7 @@
     <td class="error job-error">{{ tr(job.error) }}{% for w in job.warnings or [] %}<span class="status-warning">{{ tr(w) }}</span>{% endfor %}</td>
   </tr>
   {% else %}
-  <tr><td colspan="8" class="muted">{{ _("No jobs match.") if server or q else _("No jobs yet.") }}</td></tr>
+  <tr><td colspan="8" class="muted">{{ _("No jobs match.") if server or q or machine or kind else _("No jobs yet.") }}</td></tr>
   {% endfor %}
 </table>
 </div>

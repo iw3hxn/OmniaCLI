@@ -40,6 +40,7 @@ from ..plugin_api import (
     Server,
     ServicePlugin,
     backup_before_update,
+    as_user,
     backup_into,
     capture,
     pip_lines,
@@ -222,6 +223,7 @@ class OdooPlugin(ServicePlugin):
     api_version = PLUGIN_API
     # a plain SQL dump too: load_sql.py, the filestore left as it is
     restores_sql = True
+    has_demo_database = True
 
     def __init__(self):
         # what the core gives the routes; the copy of production uses it too
@@ -408,6 +410,22 @@ class OdooPlugin(ServicePlugin):
 
     async def login_session(self, instance: Instance, request: str) -> dict:
         return await ops.login_session(instance, request)
+    def app_shell(self, instance: Instance) -> tuple[str, str, dict] | None:
+        # odoo-bin shell on the instance's config and database, in its venv,
+        # as the user Odoo runs as (sudoers: the programs of the venv folder,
+        # as the module update). --workers=0: with workers, Odoo's prefork
+        # server binds the HTTP port the running instance holds (Odoo 16, 18,
+        # 19, 20 service/server.py); a threaded one with stop does not.
+        odoo_bin = ops.find_odoo_bin(instance)
+        if odoo_bin is None or not odoo_bin.is_file():
+            return None
+        opts = instance.options
+        cmd = as_user(instance.run_as, [opts.venv_bin / "python", odoo_bin, "shell", "-c", opts.odoo_config,
+                                        "-d", opts.database, "--workers=0"])
+        return "odoo-bin shell", shlex.join(str(c) for c in cmd), {}
+
+    def app_shell_as_service(self, instance: Instance) -> bool:
+        return instance.run_as is None
 
     def own_user_code(self, instance: Instance) -> str | None:
         if instance.restart.type == "process":
@@ -541,6 +559,12 @@ class OdooPlugin(ServicePlugin):
                    confirm=lambda inst: f"pip install, in {inst.options.venv_bin}{as_whom(inst)}, the "
                                         f"requirements.txt of Odoo and of every repository of {inst.key}?",
                    title=lambda inst, params: f"pip install requirements {inst.key}"),
+            Action("pip-install", "pip install", self._pip_install, group="python", icon="python",
+                   params=_PIP_INSTALL_PARAMS, prepare=_pip_install_params,
+                   tooltip="pip install, in the venv, the Python packages written in the box",
+                   confirm=lambda inst: f"pip install, in {inst.options.venv_bin}{as_whom(inst)}, "
+                                        f"the packages written?",
+                   title=lambda inst, params: f"pip install {', '.join(params['packages'])} {inst.key}"),
             Action("pip-cli", "pip click-odoo", self._pip_cli, group="python", icon="python",
                    tooltip="pip install click-odoo-contrib, the scripts OmniaCLI runs in the venv",
                    confirm=lambda inst: f"pip install {ops.CLI_PACKAGE} in "
@@ -621,6 +645,37 @@ class OdooPlugin(ServicePlugin):
         await self._restore(job, instance, backup_zip, bool(options.get("neutralize", True)),
                             reset_passwords=bool(options.get("reset_passwords", False)),
                             load_only=bool(options.get("load_only", False)))
+
+    async def recreate_database(self, job: Job, instance: Instance, modules: list[str], demo_data: bool,
+                                language: str) -> None:
+        """A demo server's database made again from nothing: stop, drop the
+        database with its filestore, odoo-bin -i the modules, start. Odoo 18,
+        19 and 20 only (refused before anything is touched)."""
+        odoo_bin = ops.find_odoo_bin(instance)
+        major = ops.odoo_major(odoo_bin) if odoo_bin else None
+        if major not in ops.DEMO_MAJORS:
+            raise JobFailed(f"{instance.key} runs Odoo {major if major is not None else 'of an unknown version'}: "
+                            "a demo database is made again only on Odoo "
+                            + ", ".join(str(m) for m in ops.DEMO_MAJORS) + ": nothing was touched")
+        # init.d: no stop from here; Odoo's drop ends the database's
+        # connections, and the restart at the end starts it on the new one
+        stoppable = instance.restart.type in ("systemd", "process")
+        if stoppable:
+            await stop(job, instance)
+        else:
+            job.log(f"--- {instance.key} is an init.d service: not stopped, restarted at the end")
+        try:
+            await ops.drop_database(job, instance)
+            await ops.init_database(job, instance, major, modules, demo_data, language)
+        except JobFailed:
+            job.log(f"{instance.key}" + (" is left stopped" if stoppable else " is not restarted")
+                    + ": its database may be missing or half made")
+            raise
+        job.log(f"The new database {instance.options.database} has the user admin with password admin")
+        if stoppable:
+            await start(job, instance)
+        else:
+            await restart(job, instance)
 
     def backup_problem(self, backup_zip: Path) -> str | None:
         if is_sql_dump(backup_zip.name):
@@ -742,6 +797,9 @@ class OdooPlugin(ServicePlugin):
     async def _pip_requirements(self, job: Job, instance: Instance, params: dict) -> None:
         await ops.install_requirements(job, instance.options.venv_bin, instance.options.odoo_bin,
                                        [r.path for r in instance.repositories], instance.run_as)
+
+    async def _pip_install(self, job: Job, instance: Instance, params: dict) -> None:
+        await ops.install_packages(job, instance.options.venv_bin, params["packages"], instance.run_as)
 
     async def _pip_cli(self, job: Job, instance: Instance, params: dict) -> None:
         await ops.install_cli(job, instance.options.venv_bin, instance.run_as)
@@ -905,6 +963,23 @@ def _renew_actions(run) -> list[Action]:
     return [action("", "developer", False, ""),
             action("-production", "admin", True,
                    "This is a production database: a new uuid detaches it from its Odoo subscription. ")]
+
+
+_PIP_INSTALL_PARAMS = (
+    Field("packages", "Python packages", required=True, placeholder="openpyxl, xlrd==1.2.0",
+          help="Separated by commas, each as pip takes it: a name, name==version, name>=version; "
+               "no options, URLs or files"),
+)
+
+
+def _pip_install_params(instance: Instance, params: dict) -> dict:
+    try:
+        packages = ops.pip_requirements(params["packages"])
+    except ValueError as exc:
+        raise ActionRefused(f"Not a Python package: {exc}") from None
+    if not packages:
+        raise ActionRefused("Write at least one Python package")
+    return {"packages": packages}
 
 
 def _renew_params(instance: Instance, params: dict) -> dict:

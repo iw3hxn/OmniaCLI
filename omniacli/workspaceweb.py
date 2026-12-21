@@ -455,12 +455,12 @@ def portal_name_in(text: str) -> str:
 
 def portal_names_in(text: str) -> list[str]:
     """The names the portal's site answers on (its first server_name: the portal's, then the staff's panel's)."""
-    match = _SERVER_NAME.search(text or "")
+    match = SERVER_NAME.search(text or "")
     return match.group(1).split() if match else []
 
 
 _FILE = re.compile(r"^# configuration file (.+):$")
-_SERVER_NAME = re.compile(r"(?:^|[;{}\s])server_name\s+([^;]*);")
+SERVER_NAME = re.compile(r"(?:^|[;{}\s])server_name\s+([^;]*);")
 
 
 def names_elsewhere(dump: str, own_file: str | tuple[str, ...]) -> dict[str, str]:
@@ -480,7 +480,7 @@ def names_elsewhere(dump: str, own_file: str | tuple[str, ...]) -> dict[str, str
     for path, lines in chunks.items():
         if path in own:
             continue
-        for match in _SERVER_NAME.finditer("\n".join(lines)):
+        for match in SERVER_NAME.finditer("\n".join(lines)):
             for name in match.group(1).split():
                 name = name.lower().strip("\"'")
                 if name and name != "_" and not name.startswith("~"):

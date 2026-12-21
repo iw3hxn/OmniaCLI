@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import uuid
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_VBOX_STATE"])
@@ -31,7 +32,10 @@ state["calls"].append(sys.argv[1:])
 
 
 def save():
-    STATE.write_text(json.dumps(state, indent=1))
+    # whole or not at all: another call may be reading it at the same time
+    tmp = STATE.with_name(f"{STATE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, STATE)
 
 
 def find(ref: str) -> dict:
@@ -54,13 +58,20 @@ def info(vm: dict) -> str:
     lines = [f'name="{vm["name"]}"', 'groups="/"', f'ostype="{vm["ostype"]}"', f'UUID="{vm["uuid"]}"',
              f'CfgFile="{vm["folder"]}/{vm["name"]}.vbox"', f'memory={vm["memory"]}', f'cpus={vm["cpus"]}',
              f'VMState="{vm["state"]}"', 'storagecontrollername0="SATA"',
+             # UTC, as VirtualBox 7.0.26 writes it; a test sets "since" to make a VM just started
+             f'VMStateChangeTime="{vm.get("since", "2020-01-01T00:00:00.000000000")}"',
              f'"SATA-0-0"="{vm["disk"]}"', '"SATA-ImageUUID-0-0"="5be00c4c-0e8d-45d9-aae4-bbe03d8dafc5"',
-             '"SATA-1-0"="/isos/debian.iso"', '"SATA-IsEjected-1-0"="off"', '"IDE-1-0"="emptydrive"']
+             '"SATA-1-0"="' + vm.get("dvd", "/isos/debian.iso") + '"', '"SATA-IsEjected-1-0"="off"', '"IDE-1-0"="emptydrive"']
     for n in range(1, 9):
         nic = vm["nics"].get(str(n))
         lines.append(f'nic{n}="{nic[0] if nic else "none"}"')
         if nic:
             lines.append(f'macaddress{n}="{nic[1]}"')
+            if nic[0] in ("bridged", "hostonly") and len(nic) > 2:
+                lines.append(f'{"bridge" if nic[0] == "bridged" else "hostonly"}adapter{n}="{nic[2]}"')
+    if vm["state"] == "running" and vm.get("booted"):
+        # as VirtualBox 7.0.26 shows it for a running VM with Guest Additions
+        lines.append(f'GuestAdditionsRunLevel={vm.get("guest_level", 2)}')
     return "\n".join(lines)
 
 
@@ -70,11 +81,41 @@ def guest_run(vm: dict, args: list):
     if not vm.get("booted"):
         fail("Waiting for guest process (flags 0x1) failed: The guest execution service is not ready (yet)")
     password = Path(option(args, "--passwordfile")).read_text()
-    if option(args, "--username") != "root" or password != vm["root_password"]:
+    if option(args, "--username") != vm.get("guest_user", "root") or password != vm["root_password"]:
         fail("The guest process could not be started: authentication failure")
     exe = option(args, "--exe")
     rest = args[args.index("--") + 1:] if "--" in args else []
+    script = vm.get("scripts", {}).get(exe)
+    if script is not None:
+        # a program of the guest: its output, then 32 + its exit code when it fails, as VirtualBox 7.0.26 does
+        vm.setdefault("ran", []).append([exe, *rest])
+        envs = [a.split("=", 1)[1] for a in args[:args.index("--exe")] if a.startswith("--putenv=")]
+        if envs:
+            vm.setdefault("envs", []).append([exe, *envs])
+        print(script.get("output", ""), flush=True)
+        if script.get("creates_last_arg") and rest:
+            # a program that writes the file its last argument names, on a
+            # shared folder's drive letter: the file appears on the host
+            letter, _, inside = rest[-1].partition(":\\")
+            folder = next(f for f in vm.get("shared_folders", []) if f["mount_point"].upper() == f"{letter.upper()}:")
+            target = Path(folder["path"]).joinpath(*inside.split("\\"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(script.get("content", "made in the guest\n"))
+        if script.get("sleep"):
+            # a long program (stopped by its job)
+            save()
+            import time
+            time.sleep(script["sleep"])
+        if script.get("exit"):
+            save()
+            sys.exit(32 + script["exit"])
+        return
     if exe == "/bin/true":
+        return
+    if exe == "C:\\Windows\\System32\\shutdown.exe" and rest == ["/s", "/t", "0"]:
+        # Windows shutting itself down (vbox_windows)
+        vm.setdefault("ran", []).append([exe, *rest])
+        vm.update(state="poweroff", booted=False)
         return
     if exe == "/bin/mkdir" and rest == ["-p", "-m", "700", "/root/.omniacli-vm"]:
         vm["guest_dir"] = rest[-1]
@@ -128,8 +169,39 @@ command = args[0] if args else ""
 if command == "list" and args[1:] == ["vms"]:
     for vm in state["vms"]:
         print(f'"{vm["name"]}" {{{vm["uuid"]}}}')
-elif command == "showvminfo":
+elif command == "showvminfo" and "--machinereadable" in args:
     print(info(find(args[1])))
+elif command == "showvminfo":
+    # the human output, as VirtualBox 7.0.26 shows a shared folder in it
+    vm = find(args[1])
+    print(f"Name:                        {vm['name']}\nState:                       {vm['state']}")
+    print("\nShared folders:\n")
+    for folder in vm.get("shared_folders", []):
+        line = f"Name: '{folder['name']}', Host path: '{folder['path']}' ({folder.get('kind', 'machine')} mapping), writable"
+        if folder.get("automount"):
+            line += ", auto-mount"
+        if folder.get("mount_point"):
+            line += f", mount-point: '{folder['mount_point']}'"
+        print(line)
+elif command == "sharedfolder":
+    vm = find(args[2])
+    folders = vm.setdefault("shared_folders", [])
+    name = option(args, "--name")
+    if args[1] == "add":
+        if vm["state"] != "poweroff" and "--transient" not in args:
+            fail(f"fake: {vm['name']} is {vm['state']}: a permanent shared folder needs it stopped")
+        if any(f["name"] == name for f in folders):
+            fail(f"Shared folder named '{name}' already exists")
+        point = next((a.split("=", 1)[1] for a in args if a.startswith("--auto-mount-point=")), "")
+        folders.append({"name": name, "path": option(args, "--hostpath"), "automount": "--automount" in args,
+                        "mount_point": point})
+    elif args[1] == "remove":
+        if not any(f["name"] == name for f in folders):
+            fail(f"Could not find a shared folder named '{name}'")
+        vm["shared_folders"] = [f for f in folders if f["name"] != name]
+elif command == "getextradata" and args[2] == "enumerate":
+    for key, value in find(args[1])["extradata"].items():
+        print(f"Key: {key}, Value: {value}")
 elif command == "getextradata":
     value = find(args[1])["extradata"].get(args[2])
     print("No value set!" if value is None else f"Value: {value}")
@@ -144,7 +216,8 @@ elif command == "showmediuminfo":
     if disk is None:
         fail(f"Could not find file for the medium '{args[2]}'")
     print(f"UUID:           x\nLocation:       {args[2]}\nStorage format: {disk['format']}\n"
-          f"Format variant: dynamic default\nCapacity:       {disk['capacity']} MBytes\nSize on disk:   1 MBytes")
+          f"Format variant: dynamic default\nCapacity:       {disk['capacity']} MBytes\n"
+          f"Size on disk:   {disk.get('on_disk', 1)} MBytes")
 elif command == "modifymedium":
     disk = state["disks"][args[2]]
     print("0%...10%...20%...30%...40%...50%...60%...70%...80%...90%...100%")
@@ -161,8 +234,29 @@ elif command == "clonevm":
     state["disks"][clone["disk"]] = dict(state["disks"][source["disk"]])
     state["vms"].append(clone)
     print(f'0%...100%\nMachine has been successfully cloned as "{name}"')
+elif command == "--version":
+    print(state.get("version", "7.0.26r168464"))
+elif command == "list" and args[1] in ("bridgedifs", "hostonlyifs"):
+    for name in state.get(args[1], []):
+        print(f"Name:            {name}\nGUID:            x\nVBoxNetworkName: HostInterfaceNetworking-{name}\n")
+elif command == "registervm":
+    # the test's .vbox carries the VM's state
+    if state.get("register_fails"):
+        fail("fake: the settings file cannot be read")
+    vm = json.loads(ElementTree.parse(args[1]).getroot().get("fake"))
+    folder = str(Path(args[1]).parent)
+    vm.update(folder=folder, disk=f"{folder}/{Path(vm['disk']).name}")
+    state["vms"].append(vm)
+elif command == "unregistervm":
+    state["vms"].remove(find(args[1]))
+elif command == "storageattach":
+    vm = find(args[1])
+    vm["dvd"] = option(args, "--medium")
 elif command == "modifyvm":
     vm = find(args[1])
+    for n in vm["nics"]:
+        if option(args, f"--nic{n}"):
+            vm["nics"][n][0] = option(args, f"--nic{n}")
     vm["cpus"] = int(option(args, "--cpus", vm["cpus"]))
     vm["memory"] = int(option(args, "--memory", vm["memory"]))
 elif command == "startvm":
@@ -172,8 +266,14 @@ elif command == "startvm":
     print(f'VM "{vm["name"]}" has been successfully started.')
 elif command == "controlvm":
     vm = find(args[1])
-    if args[2] in ("acpipowerbutton", "poweroff"):
+    if vm["state"] not in ("running", "paused"):
+        fail(f"Machine '{vm['name']}' is not currently running")
+    if args[2] == "acpipowerbutton" and vm.get("ignores_acpi"):
+        pass
+    elif args[2] in ("acpipowerbutton", "poweroff"):
         vm.update(state="poweroff", booted=False)
+    elif args[2] == "resume":
+        vm.update(state="running")
 elif command == "guestcontrol":
     vm, sub = find(args[1]), args[2]
     if sub == "run":
@@ -195,6 +295,22 @@ elif command == "guestcontrol":
         vm["copied_to"] = target
     else:
         fail(f"fake: guestcontrol {sub}")
+elif command == "metrics" and args[1] == "query":
+    vm = find(args[2])
+    print("Object          Metric                                   Values\n" + "-" * 15 + " " + "-" * 40 + " " + "-" * 44)
+    if vm["state"] == "running":
+        print(f'{vm["name"]:<15} CPU/Load/User{" " * 28}{vm.get("cpu_user", "1.50")}%')
+        print(f'{vm["name"]:<15} CPU/Load/Kernel{" " * 26}{vm.get("cpu_kernel", "2.25")}%')
+elif command == "debugvm" and args[2] == "statistics":
+    vm = find(args[1])
+    if vm["state"] != "running":
+        fail(f"Machine '{args[1]}' is not currently running.")
+    rx, tx = vm.get("net", [1000, 500])
+    vm["net"] = [rx + 5000, tx + 2500]
+    print('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<Statistics>\n'
+          f'<Counter c="{rx}" unit="bytes" name="/Public/NetAdapter/0/BytesReceived"/>\n'
+          f'<Counter c="{tx}" unit="bytes" name="/Public/NetAdapter/0/BytesTransmitted"/>\n'
+          '<U32 val="0" unit="" name="/Public/NetAdapter/0/e1000"/>\n</Statistics>')
 elif command == "guestproperty" and args[1] == "enumerate":
     for key, (value, stamp) in sorted(find(args[2]).get("properties", {}).items()):
         print(f"{key:<40} = '{value}'{' ' * 10}@ {stamp}")

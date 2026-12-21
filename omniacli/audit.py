@@ -71,6 +71,12 @@ SENSITIVE_READS = {
     # the fingerprints of their keys, never a secret
     "/api/link-destinations/{name}": "the destinations of a linked machine kept here",
     "/api/v1/links/{name}/destinations": "the destinations of a linked machine kept here",
+    # the files of a shared space of the virtual machines (vmshares.py): their names and their contents
+    "/api/vm-shares/{name}/files": "files of a shared space (list)",
+    "/api/vm-shares/{name}/files/download": "file of a shared space (download)",
+    "/api/vm-shares/{name}/files/text": "file of a shared space (text)",
+    "/api/vm-shares/{name}/sync/get": "file of a shared space (sync)",
+    "/api/builds/{name}/results/{file}": "result file of a build",
 }
 
 # reads the route logs itself, with more than a read would say
@@ -138,6 +144,13 @@ NOT_SENSITIVE = frozenset({
     "/jobs", "/jobs/{job_id}", "/api/jobs", "/api/jobs/{job_id}",
     "/config", "/config/new", "/config/{name}/edit", "/config/{name}/clone", "/config/discover", "/config/new-odoo",
     "/vms",
+    # the builds, recipes and flows, the virtual machines and their shared spaces (docs/vms.md): lists and states
+    "/api/builds", "/api/builds/machines", "/api/builds/{name}/history", "/api/flows", "/api/uploads",
+    "/api/virtual-machines", "/api/virtual-machines/load", "/api/vm-copies/targets", "/api/vm-shares",
+    "/api/vm-shares/{name}/sync/manifest", "/api/vm-shares/{name}/sync/status", "/api/vm-storages",
+    "/flows", "/flows/new", "/flows/{name}", "/recipes", "/vms/shares/{name}",
+    # the application console's page (odoo-bin shell; the shell itself is logged when it opens and closes)
+    "/servers/{server}/{role}/app",
     "/api/servers/discover", "/workspaces", "/api/templates/available", "/api/workspaces/load",
     "/api/workspaces/{workspace}/load", "/api/workspaces/space", "/workspaces/{workspace}",
     "/api/instances/versions", "/api/servers/{server}/stagings", "/api/servers/{server}/stagings/new",

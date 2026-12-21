@@ -63,6 +63,43 @@ window.OmniaLogin = window.OmniaLogin || (function () {
   };
   return {expired, isExpired};
 })();
+// the pages' refreshes: every few seconds while the page is seen, never two
+// of the same at once (a slow answer is not asked again behind itself, and
+// the browser's few connections to OmniaCLI stay free for the clicks)
+window.OmniaPoll = window.OmniaPoll || (function () {
+  // fn, run at most once at a time: a call while it runs is skipped
+  function guard(fn) {
+    let busy = false;
+    return async function (...args) {
+      if (busy) return;
+      busy = true;
+      try { await fn(...args); } catch (e) { /* the next round tries again */ } finally { busy = false; }
+    };
+  }
+  // fn now (unless now: false) and every ms; hidden pages wait (unless always)
+  function every(ms, fn, opts) {
+    opts = opts || {};
+    const run = guard(fn);
+    if (opts.now !== false) run();
+    setInterval(() => { if (opts.always || !document.hidden) run(); }, ms);
+    return run;
+  }
+  return {guard, every};
+})();
+// what is still on its way: the same moving mark everywhere (.loading in
+// the style; the macro loading() of _icons.html draws it in a template)
+window.OmniaLoading = window.OmniaLoading || (function () {
+  function make(text) {
+    const el = document.createElement("span");
+    el.className = "loading";
+    el.setAttribute("role", "status");
+    el.textContent = text || "Loading…";
+    return el;
+  }
+  // el shows only the mark, until its data replaces it
+  function show(el, text) { if (el) el.replaceChildren(make(text)); }
+  return {make, show};
+})();
 </script>
 {% include "_tokens.html" %}
 <style>
@@ -153,6 +190,10 @@ details.group > summary h2 { display: inline; font-size: var(--fs-18); line-heig
 /* the list widget (_list.html): its search, and the subgroups inside a group */
 .list-search { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; flex-wrap: wrap; }
 .list-search input[type="search"] { flex: 1 1 260px; max-width: 520px; }
+/* every search field stands out from the page: white in the light theme,
+   lighter than the panels in the dark one (after the input rule below) */
+:root { --search-bg: var(--panel); }
+:root[data-theme="dark"] { --search-bg: color-mix(in srgb, var(--text) 7%, var(--panel)); }
 .list-search.wide input[type="search"] { max-width: none; }
 /* what a group holds (its list, its subgroups) sits a little inside its
    heading, so the levels read at a glance */
@@ -181,6 +222,28 @@ td a:not(.button) > strong, td > a:not(.button):first-child { font-weight: var(-
 h1 { font-size: var(--fs-24); font-weight: var(--fw-bold); letter-spacing: -.01em; margin: 0 0 16px; line-height: var(--lh-32);}
 h2 { font-size: var(--fs-18); font-weight: var(--fw-semibold); margin: 0; line-height: var(--lh-28);}
 h3 { font-size: var(--fs-16); font-weight: var(--fw-semibold); line-height: var(--lh-24); }
+/* the groups on the line of the list's title (groups_bar): one not shown
+   takes no room below */
+.groups-in-bar .list-group:not([open]), .groups-in-bar .list-group > summary { display: none; }
+/* one shown: its path over its items (.crumbs), all at the same margin */
+.groups-in-bar .list-group > :not(summary) { margin-left: 0; }
+.groups-in-bar .list-path ol { margin: 0 0 8px; font-size: var(--fs-14); line-height: var(--lh-20); }
+.list-path[hidden] { display: none; }
+.groups-in-bar .list-group > [data-list-box] + .list-group { margin-top: 16px; }
+.list-groups { flex: 1 1 0; min-width: 200px; display: flex; flex-wrap: wrap; gap: 8px; padding-left: 12px; }
+.list-groups:empty, .fold.closed .list-groups { visibility: hidden; }
+.list-chip { position: relative; display: flex; }
+.list-chip[hidden] { display: none; }
+.list-groups button { color: var(--muted); }
+.list-groups button[aria-pressed="true"] { color: var(--text); font-weight: var(--fw-semibold); }
+.list-groups button:hover { color: var(--text); text-decoration: underline; }
+.list-chip > button:first-child:not(:last-child) { border-radius: var(--r) 0 0 var(--r); }
+.list-chip > .list-chip-more { border-radius: 0 var(--r) var(--r) 0; border-left: 0; padding: 4px 8px; }
+.list-chip-menu { display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 11; min-width: 100%;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--r); padding: 4px 0; }
+.list-chip.open .list-chip-menu { display: block; }
+.list-chip-menu button { display: block; width: 100%; text-align: left; white-space: nowrap; border: 0; background: none; }
+.list-chip-menu button[hidden] { display: none; }
 .server { background: var(--panel); border: 1px solid var(--border);
   border-radius: var(--r-lg); margin-bottom: 20px; box-shadow: var(--shadow); }
 .server-head { display: flex; justify-content: space-between; align-items: center;
@@ -189,7 +252,7 @@ h3 { font-size: var(--fs-16); font-weight: var(--fw-semibold); line-height: var(
 .instance { padding: 12px 16px; border-right: 1px solid var(--border); }
 .instance:last-child { border-right: 0; }
 .role { font-weight: var(--fw-semibold); text-transform: uppercase; font-size: var(--fs-12); letter-spacing: .05em; line-height: var(--lh-18);}
-.role.production { color: var(--text); } .role.test { color: var(--test); } .role.develop { color: var(--cat-7); }
+.role.production { color: var(--text); } .role.test { color: var(--test); } .role.develop { color: var(--cat-7); } .role.demo { color: var(--cat-5); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 10px 0; }
 dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
 table { border-collapse: collapse; width: 100%; }
@@ -273,6 +336,11 @@ summary { min-height: 24px; }
 .status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
   margin-right: 6px; vertical-align: 1px; }
 .muted { color: var(--muted); }
+/* data on its way (OmniaLoading, the macro loading()): a turning ring before the text */
+.loading { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.loading::before { content: ""; width: .9em; height: .9em; flex: none; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent); border-top-color: var(--text);
+  }
 pre.console { background: var(--code-bg); color: var(--code-text); padding: 12px;
   border-radius: var(--r); overflow: auto; white-space: pre-wrap; word-break: break-all;
   margin: 0; font-size: var(--fs-12); line-height: var(--lh-18); }
@@ -608,6 +676,11 @@ summary { cursor: pointer; color: var(--muted); }
 .crumbs a { color: var(--muted); text-decoration: none; }
 .crumbs a:hover { text-decoration: underline; }
 .crumbs [aria-current] { color: var(--text); }
+/* the list a page was opened from: previous and next (the script at the end) */
+.item-nav { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: var(--fs-12); line-height: var(--lh-18); }
+.item-nav .muted { min-width: 5em; text-align: center; }
+/* the page's title moves on the bar's line, at its right end */
+.item-nav > h1 { margin: 0 0 0 auto !important; text-align: right; }   /* over a heading's own inline margin */
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 20px;
   box-shadow: var(--shadow); }
 .panel + .panel, section.panel { margin-bottom: 16px; }
@@ -667,7 +740,7 @@ summary { cursor: pointer; color: var(--muted); }
 <a class="nav-link"{% if here == prefix ~ path or (path != "/" and here.startswith(prefix ~ path ~ "/")) %} aria-current="page"{% endif %}{% if title %} title="{{ title }}"{% endif %} href="{{ prefix }}{{ path }}">{{ label }}</a>
 {%- endmacro %}
 {% set settings_paths = ["/settings", "/config", "/links", "/pullers", "/schedules", "/destinations", "/tunnels", "/users", "/workspaces",
-                         "/credentials", "/plugins", "/options", "/omniacli/log", "/help", "/jobs", "/disks", "/groups", "/access", "/vms"] %}
+                         "/credentials", "/plugins", "/options", "/omniacli/log", "/help", "/jobs", "/disks", "/groups", "/access", "/vms", "/recipes", "/flows"] %}
 {# the path in this machine: a page through a link is asked at its own path, without the prefix #}
 {% set path = here[prefix | length:] if prefix and here.startswith(prefix ~ "/") else here %}{% set place = namespace(settings=false) %}
 {# the workspaces: a place of the menu of their own (UX-013 §A3), no more one of Settings #}
@@ -1603,6 +1676,71 @@ window.omniaMarked = (name, text, className = "") => {
       button.replaceChildren(window.omniaIcon("check"), COPIED);
       setTimeout(() => { button.replaceChildren(window.omniaIcon("copy"), COPY); }, 1500);
     });
+  });
+})();
+</script>
+{# Previous / next in the list this page was opened from: a click on an
+   item of a list ([data-nav] link, or [data-nav-href] row) keeps, for this
+   tab, the items of that list shown then, in their order; the item's page
+   then offers the one before and after. A page not opened from a list has
+   none. The list is the item's [data-nav-list] or [data-list], else its table. #}
+<script data-item-nav>
+(function () {
+  const KEY = "omniacli-item-nav";
+  const where = (href) => { const u = new URL(href, location.href); return u.pathname + u.search; };
+  const hrefOf = (el) => el.getAttribute("data-nav-href") || el.getAttribute("href");
+  const labelOf = (el) => el.getAttribute("data-nav") || el.dataset.navLabel || el.textContent.trim().split("\n")[0];
+  document.addEventListener("click", (event) => {
+    // [data-nav-also]: another way into an item (a server's Production button), not an item of its own
+    const item = event.target.closest("[data-nav], [data-nav-href], [data-nav-also]");
+    if (!item || event.button !== 0) return;
+    const list = item.closest("[data-nav-list], [data-list]") || item.closest("table") || document.body;
+    const seen = new Set(), items = [];
+    for (const el of list.querySelectorAll("[data-nav], [data-nav-href]")) {
+      if (!el.getClientRects().length) continue;   // hidden by a search or a fold
+      const href = where(hrefOf(el));
+      if (seen.has(href)) continue;
+      seen.add(href);
+      items.push({href, label: labelOf(el)});
+    }
+    try { sessionStorage.setItem(KEY, JSON.stringify({items, list: location.pathname + location.search})); } catch (e) {}
+  }, true);
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (e) {}
+  if (!kept || !kept.items || kept.items.length < 2) return;
+  const here = location.pathname + location.search;
+  let at = kept.items.findIndex((i) => i.href === here);
+  if (at < 0) {
+    // the same page with other options (a server's ?view=): by its path, when only one item has it
+    const same = kept.items.map((i, n) => [n, i.href.split("?")[0]]).filter(([, p]) => p === location.pathname);
+    if (same.length === 1) at = same[0][0];
+  }
+  if (at < 0) return;
+  const bar = document.createElement("nav");
+  bar.className = "item-nav";
+  bar.setAttribute("aria-label", "The list this page was opened from");
+  const step = (to, text) => {
+    const target = kept.items[to];
+    const el = document.createElement(target ? "a" : "span");
+    el.className = "button";
+    el.textContent = text;
+    if (target) { el.href = target.href; el.title = target.label; el.dataset.navStep = ""; }
+    else el.setAttribute("aria-disabled", "true"), el.style.opacity = ".45";
+    return el;
+  };
+  const count = Object.assign(document.createElement("span"), {className: "muted", textContent: `${at + 1} of ${kept.items.length}`});
+  const back = Object.assign(document.createElement("a"), {href: kept.list, textContent: "Back to the list"});
+  bar.append(step(at - 1, "Previous"), count, step(at + 1, "Next"), back);
+  const crumbs = document.querySelector("main nav.crumbs");
+  if (crumbs) crumbs.after(bar); else document.querySelector("main").prepend(bar);
+  // the page's title (its first heading after the bar) joins the bar's line, so the page starts higher
+  const title = [...document.querySelectorAll("main h1")].find((h) => bar.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (title) bar.append(title);
+  // the left and right arrow keys too, when no field has the keys
+  document.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input, textarea, select, [contenteditable]")) return;
+    const target = kept.items[at + (event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : NaN)];
+    if (target) location.href = target.href;
   });
 })();
 </script>

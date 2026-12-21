@@ -228,6 +228,7 @@ chmod -R go-w /srv/odooplm-19</pre>
   <tr><td>load</td><td>{{ _("the zip from the input, <code>odoo db load --force</code>, neutralized or not") | safe }}</td></tr>
   <tr><td>update</td><td>{{ _("<code>click-odoo-update</code> in a container of its own with OmniaCLI's tools mounted read only, or <code>odoo -u</code> of the modules named; on a neutralized database the scheduled actions that were off are off again afterwards") | safe }}</td></tr>
   <tr><td>psql</td><td>{{ _("<code>psql</code> in the database service, for the web shell") | safe }}</td></tr>
+  <tr><td>odoo-shell</td><td>{{ _("<code>odoo shell</code> in the Odoo service, as its user (never root), for the web shell") | safe }}</td></tr>
 </table>
 <p>{{ _("The database connection is the one the official Odoo image's entrypoint makes, from the container's <code>HOST</code>, <code>PORT</code>, <code>USER</code> and <code>PASSWORD</code>; a <code>db_host</code>... in the Odoo config still wins. No image has to carry click-odoo-contrib: OmniaCLI mounts its own.") | safe }}</p>
 <p>{{ _("The sudoers lines go in <code>/etc/sudoers.d/omniacli</code> (the package installs it with examples, all commented); a failed check prints the exact lines. Examples, with your service names and paths:") | safe }}</p>

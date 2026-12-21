@@ -6,11 +6,18 @@
 {% macro icon(name, size=16, label=None) %}
 {%- set symbol = {"start": "play", "stop": "square", "restart": "rotate-cw", "backup": "database", "production": "rocket",
                   "test": "flask-conical"}.get(name, name) %}
-{%- if name not in ("github", "python") -%}
+{%- set own = ("github", "python") -%}
+{%- if name not in own -%}
 <svg class="i i-{{ size }}" {% if label %}role="img" aria-label="{{ label }}"{% else %}aria-hidden="true"{% endif %} focusable="false"><use href="#i-{{ symbol }}"/></svg>
 {%- elif name == "github" %}<svg class="i i-{{ size }}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" style="fill: currentColor; stroke: none"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
 {%- elif name == "python" %}<svg class="i i-{{ size }}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" style="stroke: none"><path fill="#3776AB" d="M7.9 1C5.2 1 5.4 2.2 5.4 2.2v1.3H8v.4H4.3S2.5 3.7 2.5 6.4 4.1 9 4.1 9H5V7.7s0-1.6 1.6-1.6h2.7s1.5 0 1.5-1.5V2.6S11 1 7.9 1zM6.4 1.9a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1z"/><path fill="#FFD43B" transform="rotate(180 8 8.25)" d="M7.9 1C5.2 1 5.4 2.2 5.4 2.2v1.3H8v.4H4.3S2.5 3.7 2.5 6.4 4.1 9 4.1 9H5V7.7s0-1.6 1.6-1.6h2.7s1.5 0 1.5-1.5V2.6S11 1 7.9 1zM6.4 1.9a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1z"/></svg>
 {%- endif %}
+{%- endmacro %}
+
+{# loading(text): data on its way, a turning ring before text (.loading of base.html; OmniaLoading draws the same
+   from a script) #}
+{% macro loading(text="Loading…") -%}
+<span class="loading" role="status">{{ text }}</span>
 {%- endmacro %}
 
 {# dialog_x(): the X of a dialog (UX-017 §5.5), its last child: base.html makes it do what Esc does (the

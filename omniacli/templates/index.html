@@ -5,7 +5,7 @@
 {% block content %}
 {% from "_icons.html" import icon, runner %}
 {% from "_load.html" import machine_row with context %}
-{% from "_list.html" import list_search, grouped, item with context %}
+{% from "_list.html" import list_search, groups_bar, grouped, item with context %}
 {# a job's status: its words and its badge (Last jobs, the summary, the script below) #}
 {% set job_status = {"queued": _("queued"), "running": _("running"), "success": _("success"), "failed": _("failed"),
                      "interrupted": _("interrupted"), "stopped": _("stopped"), "warned": _("success with warnings")} %}
@@ -122,6 +122,7 @@
 {% set searched = "servers linked" if machine and machine_links else "servers" %}
 <div class="panel" id="instances">
   <div class="section-head"><h2>{{ _("Odoo instances") }}</h2>
+    {{ groups_bar("servers") }}
     {% if quick_instance %}<button type="button" class="primary" data-new-instance title="{{ _('A new Odoo instance from its version only: OmniaCLI makes its database, containers, disk and address') }}">{{ icon("plus") }}{{ _("New instance") }}</button>{% endif %}
   </div>
   {% if total + (machine_links | length if machine else 0) > 8 or q %}{{ list_search(searched, _("Search instance, address, database, branch…"), q, wide=true) }}{% endif %}
@@ -139,6 +140,7 @@
 <section class="fold" data-fold="linked">
 <div class="fold-head">
   <h2><button type="button" class="fold-toggle" aria-expanded="true" title="{{ _('Folds or shows the list of the linked servers') }}"><span class="fold-icon">{{ icon("chevron-down") }}</span>{{ _("Linked") }}</button></h2>
+  {{ groups_bar("linked") }}
   {% if is_admin and not prefix %}<a class="button" href="/groups#links" title="{{ _('Opens the page where the linked servers are put in groups') }}">{{ _("Edit groups") }}</a>{% endif %}
 </div>
 <div class="fold-body"><div class="fold-inner">
@@ -157,6 +159,52 @@
 <div id="linked" data-list="linked">{{ grouped(linked_sections, linked_table, "linked") }}</div>
 </div></div>
 </section>
+{% endif %}
+{% if dashboard_vms %}
+<section class="fold" data-fold="virtual-machines">
+<div class="fold-head">
+  <h2><button type="button" class="fold-toggle" aria-expanded="true" title="{{ _('Folds or shows the list of the virtual machines') }}"><span class="fold-icon">{{ icon("chevron-down") }}</span>{{ _("Virtual machines") }}</button></h2>
+  <a class="button" href="{{ prefix }}/vms" title="{{ _('Opens the page where the virtual machines are started, shut down and set up') }}">{{ _("Manage") }}</a>
+</div>
+<div class="fold-body"><div class="fold-inner">
+<p class="muted" style="margin-top: 0">{{ _("The virtual machines of this OmniaCLI: CPU (of this computer) and network of the last 15 minutes while they run, their disks.") }}</p>
+<div class="panel"><div class="scroll">
+<table class="linked-rows" id="vm-rows">
+  {% for vm in dashboard_vms %}
+  <tr data-vm="{{ vm.name }}"><td><a href="{{ prefix }}/vms"><strong>{{ vm.name }}</strong></a>
+    {% if vm.label %}<br><span class="muted">{{ vm.label }}</span>{% endif %}</td>
+    <td>{{ machine_row("", vm.name) }}</td></tr>
+  {% endfor %}
+</table>
+</div></div>
+</div></div>
+</section>
+<script>
+// the virtual machines' rows: their load from this OmniaCLI's sampler (_load.html widgets)
+(function () {
+  const WINDOW = 15 * 60;
+  const kept = {};
+  let since = 0;
+  async function refresh() {
+    try {
+      const resp = await fetch(`{{ prefix }}/api/virtual-machines/load?since=${since || Math.floor(Date.now() / 1000) - WINDOW}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      for (const tr of document.querySelectorAll("#vm-rows tr[data-vm]")) {
+        const vm = data.machines[tr.dataset.vm], row = tr.querySelector(".machine-row");
+        if (!vm) { OmniaLoad.state(row, {{ _("No longer a machine of this OmniaCLI.") | tojson }}); continue; }
+        const points = (kept[tr.dataset.vm] || []).concat(vm.points).slice(-180);
+        kept[tr.dataset.vm] = points;
+        for (const p of vm.points) since = Math.max(since, p.t);
+        OmniaLoad.machine(row, points, data.cores);
+        OmniaLoad.disks(row.querySelector(".load-disks"), vm.disks);
+        OmniaLoad.state(row, vm.running ? "" : {{ _("Not running.") | tojson }});
+      }
+    } catch (e) { /* the next round tries again */ }
+  }
+  OmniaPoll.every(5000, refresh);
+})();
+</script>
 {% endif %}
 </section>
 {% if machine %}
@@ -306,6 +354,34 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
   // (this machine's row is filled with its panel's load, below)
   document.querySelectorAll("#linked .machine-row").forEach((row) => OmniaLoad.watch(row));
 </script>
+{% if dashboard_vms %}
+<script>
+// the virtual machines' rows: their load from this OmniaCLI's sampler (_load.html widgets)
+(function () {
+  const WINDOW = 15 * 60;
+  const kept = {};
+  let since = 0;
+  async function refresh() {
+    try {
+      const resp = await fetch(`{{ prefix }}/api/virtual-machines/load?since=${since || Math.floor(Date.now() / 1000) - WINDOW}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      for (const tr of document.querySelectorAll("#vm-rows tr[data-vm]")) {
+        const vm = data.machines[tr.dataset.vm], row = tr.querySelector(".machine-row");
+        if (!vm) { OmniaLoad.state(row, "No longer a machine of this OmniaCLI."); continue; }
+        const points = (kept[tr.dataset.vm] || []).concat(vm.points).slice(-180);
+        kept[tr.dataset.vm] = points;
+        for (const p of vm.points) since = Math.max(since, p.t);
+        OmniaLoad.machine(row, points, data.cores);
+        OmniaLoad.disks(row.querySelector(".load-disks"), vm.disks);
+        OmniaLoad.state(row, vm.running ? "" : "Not running.");
+      }
+    } catch (e) { /* the next round tries again */ }
+  }
+  OmniaPoll.every(5000, refresh);
+})();
+</script>
+{% endif %}
 <script>
 (function () {
   const WINDOW = 15 * 60;
@@ -331,9 +407,7 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
       }
     } catch (e) { /* next round */ }
   }
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.addEventListener("omniacli:servers", refresh);
+  window.addEventListener("omniacli:servers", OmniaPoll.every(5000, refresh));
 })();
 </script>
 <script>
@@ -418,8 +492,12 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
     const a = text("a", "", job.title); a.href = omniaJobPage(job.id) || "#";
     tr.insertCell().appendChild(a);
     const servers = tr.insertCell();
-    job.servers.forEach((name, i) => {
-      const link = text("a", "", name); link.href = "{{ prefix }}/jobs?server=" + encodeURIComponent(name);
+    // as _jobs_table.html: the servers, then the virtual machines
+    const where = [...job.servers.map((name) => [name, "server", name]),
+                   ...(job.machines || []).map((name) => [name, "machine", "the virtual machine " + name])];
+    where.forEach(([name, by, what], i) => {
+      const link = text("a", "", name); link.href = "{{ prefix }}/jobs?" + by + "=" + encodeURIComponent(name);
+      link.title = "Jobs of " + what;
       if (i) servers.appendChild(document.createTextNode(", "));
       servers.appendChild(link);
     });
@@ -503,8 +581,13 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
   }
 
   const sources = () => [...new Set([""].concat([...document.querySelectorAll("#linked .machine-row")].map((r) => r.dataset.link)))];
-  const round = () => sources().forEach((link) => check(link));
-  setInterval(() => { if (!document.hidden) round(); }, 5000);
+  // each source on its own: a slow one does not hold the others
+  const checks = new Map();
+  const round = () => sources().forEach((link) => {
+    if (!checks.has(link)) checks.set(link, OmniaPoll.guard(() => check(link)));
+    checks.get(link)();
+  });
+  OmniaPoll.every(5000, round, {now: false});
   window.addEventListener("omniacli:servers", round);
 })();
 </script>
@@ -574,10 +657,9 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
       tile("net", rate((last.rx || 0) + (last.tx || 0)), dashFill(DASH_T.traffic, {rx: rate(last.rx), tx: rate(last.tx)}));
     }
   }
-  const refresh = () => panels.forEach((p) => show(p));
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); show(p); }));
+  // each panel on its own: a slow link does not hold the others
+  const polls = new Map(panels.map((p) => [p, OmniaPoll.every(5000, () => show(p))]));
+  window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); polls.get(p)(); }));
 })();
 </script>
 <script>
@@ -605,9 +687,7 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
       list.appendChild(item);
     }
   }
-  const refresh = () => document.querySelectorAll(".machine-panel").forEach((p) => show(p));
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+  document.querySelectorAll(".machine-panel").forEach((p) => OmniaPoll.every(60000, () => show(p)));
 })();
 </script>
 <script>
@@ -823,9 +903,8 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
     const box = panel.querySelector(".ws-disk");
     OmniaDisk.workspace(box, name, data);
   }
-  const refresh = () => { const disk = rounds++ % 12 === 0; panels.forEach((p) => show(p, disk)); };
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  const shows = new Map(panels.map((p) => [p, OmniaPoll.guard((disk) => show(p, disk))]));
+  OmniaPoll.every(5000, () => { const disk = rounds++ % 12 === 0; panels.forEach((p) => shows.get(p)(disk)); });
   window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); show(p, false); }));
 })();
 </script>

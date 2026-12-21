@@ -3,7 +3,9 @@
 """The git credentials OmniaCLI uses instead of the machine's: per host
 (github.com, bitbucket.org, a GitLab...), a user and a token, set in the
 interface on a server (the machine's admins) or on a workspace (its
-admins). A server's win over its workspace's, host by host.
+admins). A server's win over its workspace's, host by host. The builds of
+this OmniaCLI (builds.py, recipes) have one group of their own, shared by
+all of them (BUILDS_SCOPE).
 
 They are kept in credentials.yaml next to the servers file (0600, the
 service's user only), never in a repository: every git command OmniaCLI
@@ -65,7 +67,10 @@ USERNAME = re.compile(r"[^\s:@/]{1,200}")
 TOKEN = re.compile(r"\S{1,1000}")
 # deleted:<workspace>.<time>: the credentials of a workspace deleted, kept apart until the sync of its GitHub
 # webhooks ends (merged never reads them: no server uses them)
-SCOPE = re.compile(r"(server|workspace|deleted):([A-Za-z0-9_.-]{1,64})")
+SCOPE = re.compile(r"(server|workspace|deleted|builds):([A-Za-z0-9_.-]{1,64})")
+# the credentials of the repositories of the builds' recipes: one group for
+# the whole OmniaCLI, a credential per host
+BUILDS_SCOPE = "builds:omniacli"
 
 
 class CredentialError(ValueError):
@@ -125,7 +130,7 @@ def check(host: str, username: str, token: str, kind: str = TOKEN_KIND, label: s
 
 def scope_of(kind: str, name: str) -> str:
     scope = f"{kind}:{name}"
-    if not SCOPE.fullmatch(scope):
+    if not SCOPE.fullmatch(scope) or (kind == "builds" and scope != BUILDS_SCOPE):
         raise CredentialError(f"{scope!r} is not a scope")
     return scope
 
@@ -372,11 +377,12 @@ def _remote_in(text: str, remote: str) -> str | None:
     return None
 
 
-def write_store(folder: Path, server: str, creds: dict[str, Credential]) -> Path:
-    """git credential-store's file of a server: one https://user:token@host per host."""
+def write_store(folder: Path, server: str, creds: dict[str, Credential], kind: str = "server") -> Path:
+    """git credential-store's file of a server (or of the builds: kind
+    builds): one https://user:token@host per host."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
-    path = folder / f"server-{server}.store"
+    path = folder / f"{kind}-{server}.store"
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -763,6 +769,19 @@ def shared_with(settings, url: str, workspace: str, names: bool = False) -> dict
                                                                          workspace) != legacy:
         return None
     return {"others": len(users) - 1, **({"names": sorted(users)} if names else {})}
+
+
+def builds_options(credentials_file: Path | None) -> tuple[str, ...]:
+    """The git options of the builds' credentials; () without any (the
+    repositories are then reached as OmniaCLI's user)."""
+    if credentials_file is None:
+        return ()
+    creds = load(credentials_file).get(BUILDS_SCOPE, {})
+    folder = store_dir(credentials_file)
+    if not creds:
+        (folder / "builds-omniacli.store").unlink(missing_ok=True)
+        return ()
+    return git_options(write_store(folder, "omniacli", creds, kind="builds"), creds)
 
 
 def apply(server, options: tuple[str, ...], settings=None) -> None:

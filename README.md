@@ -252,6 +252,7 @@ filters and exports for an auditor.
 | Backup before an update | ✓ | ✓ | with **Backup before an update** in the instance's settings (on for the production of an instance made by **New instance**): a backup (the last Backup dialog's choices) before a pull that brings commits (Pull and restart, the auto update, a schedule's pull, a repository's **Update…** in the Modules tab), before **Update modules** and **Pull image**; named `pre-update_<file>.zip`, the last 3 kept. A pull that brings nothing makes none. When the backup fails, nothing is pulled or updated |
 | Delete a backup | ✓ | ✓ | the Backups tab lists each zip with its kind (automatic, before an update, by hand) and a **Delete** button: an admin's for a production, a developer's for a test; refused while a job works on the instance; in the access log |
 | pip requirements | ✓ | ✓ | `<venv_bin>/python -m pip install -r` the `requirements.txt` next to `odoo-bin` and that of every repository having one, in one call |
+| pip install | ✓ | ✓ | `<venv_bin>/python -m pip install` the packages written in its box, separated by commas (`openpyxl, xlrd==1.2.0, lxml>=4,<5`): names with extras and versions only, no options, URLs or files |
 | pip click-odoo | ✓ | ✓ | `<venv_bin>/python -m pip install click-odoo-contrib`, the scripts OmniaCLI runs in the venv |
 | Renew expiration | ✓ (admin) | ✓ | type `odoo`: for a development database whose Odoo Enterprise banner says it expired. A popup asks the days until it expires (30) and whether to restart after (on: a running Odoo keeps the old values in its cache). `click-odoo` runs `odoo/renew_expiration.py`, as the instance's `run_as` user: a new `database.uuid` and `database.create_date` (what Odoo's restore of a copy gives), `database.expiration_date` that many days from now, in SQL (the same keys from Odoo 10 to 20); `database.secret` is kept, so nobody is logged out. On a production an admin's, and the confirmation warns that a new uuid detaches the database from its Odoo subscription |
 | Merge test to production | | ✓ | (the button **Bring to production…**, on the test's page) backup production, merge, push, update modules, restart production |
@@ -260,6 +261,7 @@ filters and exports for an auditor.
 | Copy from link | ✓ (admin) | ✓ | for an instance with a **Database from link**: a popup asks which backup of that instance of the linked OmniaCLI: a new one, made there now (with or without the filestore; an OmniaCLI there older than 2026.1.12 makes it with the filestore), or one already there; whether to neutralize; whether to set every user's password to `admin` (off by default: **Log in as**, below, opens the copy as any of its users with their passwords kept; when ticked, after the restore `click-odoo` runs `odoo/reset_passwords.py`, which writes the pbkdf2_sha512 hash in SQL, so no password policy refuses it; in `password` from Odoo 12, in `password_crypt` on Odoo 10 and 11 with auth_crypt; refused before anything is touched when the Odoo version is unknown); whether to **only load the database** (off by default, for development: the instance is not stopped, its modules are not updated and it is not restarted; Odoo's drop of the database ends its connections; neutralized, its Odoo, when it runs, is stopped during the load and started again after, that service alone, so the copy is never served before its neutralization: a compose project's Odoo service, a systemd unit; another kind of service is not stopped, said in the job); and for a production its database name, typed. The zip is downloaded into this instance's backups as `<link>_<file>` (through `<file>.part`: a cut download leaves nothing), then restored as above: stop, `click-odoo-restoredb --copy --force [--neutralize]`, the passwords, `click-odoo-update`, start. Refused, before anything is touched, when the backup's `manifest.json` names another Odoo version than the instance's. What comes from the other machine is checked before anything is touched: a file that is no backup fails the job, also in a schedule, with the instance and its database intact |
 | Restore | ✓ (admin) | ✓ (admin) | for a type that can restore, an admin who logs in: a popup asks for a zip from this computer (uploaded into the instance's backups through a `.part` file; refused when it is not a zip, or a file of that name is there, or less than 1 GiB would stay free) or one of the instance's backups, with the choices of Copy from link and, for a production, its database name typed. Refused before anything is touched when the zip has no `dump.sql`. Then as Copy from link: stop, `click-odoo-restoredb --copy --force [--neutralize]`, the passwords, `click-odoo-update`, start. Odoo unpacks the zip before loading it: OmniaCLI gives `click-odoo-restoredb` a `TMPDIR` on the disk of the backups, a folder `.restore-…` (mode 700) beside the zip, not `/tmp` on the system's disk; with `run_as`, the private folder in `/var/tmp` where the zip is staged. Removed at the end, failed or not. A zip without `manifest.json` (an Odoo.sh one) is not compared with the instance's Odoo version: the job warns. Not on native Odoo 20 and later (click-odoo-restoredb refuses it). An admin's because a `dump.sql` goes through `psql`, whose `\!` runs commands as the instance's user **A plain SQL dump** (`pg_dump --format=plain`, type `odoo`): the popup also takes one, of any name (`17.11.2026.bck`), told by its head (`-- PostgreSQL database dump`; a custom-format dump or a `pg_dumpall` one is refused), kept in the backups as `<name>.sql` (mode 600), listed with the backups. Its restore replaces only the database, the **filestore stays as it is**: stop, `omniacli/odoo/load_sql.py` in the instance's venv as its `run_as` user (the dump on its standard input, no copy): the database dropped and made again by Odoo's `_create_empty_database`, the dump loaded by `psql` (Odoo's `find_pg_tool` and `exec_pg_environ`: the connection of the Odoo config), with **Neutralize** Odoo's own `neutralize_database` (what `odoo-bin neutralize` runs: from Odoo 16; on an older Odoo the job warns and does not neutralize), then what Odoo's restore of a copy does: a new `database.uuid`, `database.secret`, `database.create_date`, and `web.base.url` set to the instance's address (its domain, else `http://localhost:<port>`); then the passwords, `click-odoo-update`, start. `psql` goes past an SQL error, as Odoo's restore and `psql < dump` do: each error is in the job log and the job warns with their count (a dump of PostgreSQL 16 loaded into 12 fails on `CREATE OR REPLACE VIEW` of three report views, which the update of their modules makes again); the job fails when `psql` itself does. The `\restrict` / `\unrestrict` lines of pg_dump's releases since August 2025 are left out (an older `psql` takes them for an unknown command). A SQL dump names no Odoo version: not compared, the job warns. Not on Odoo 20 and later (not verified). The `docker` type takes zips only |
 | Log | ✓ | ✓ | `tail -F` of the Odoo log in the browser, with an "errors only" filter; of a compose instance, `docker compose logs` of its service (see below) |
+| Logins to Odoo | – | admins | who logs in to its Odoo, how often and from which address, read from its log (see below) |
 
 The two pip buttons are also next to the **Venv bin** field of the server
 form (admins), as soon as it is set: they run on the venv, odoo-bin and
@@ -303,6 +305,13 @@ prepared before Test & activate. The job's log opens in a new tab.
   turns the Branch cell into a list of them. The page **Settings › Servers by hand** (`/config`)
   has a search field: every word typed, in a server's name, status,
   database, repository names or branches.
+- **Previous and Next**: a page opened from a list (a server of the
+  Dashboard, a job, a workspace, a link, a server of the Servers page, a
+  flow) shows *◀ Previous*, *n of N*, *Next ▶* and *Back to the list* under
+  its path, and the ← and → keys do the same. The list is the one shown when
+  the item was clicked, in its order and only what its search left: the
+  browser keeps it for that tab (`sessionStorage`). A page opened another
+  way, or from a list of one item, has none.
 - **Discover** (Settings › Servers by hand, admins): for a machine where OmniaCLI is new.
   It finds the Odoo instances there, from the processes running (an
   `odoo-bin`, `odoo` or `openerp-server` started by a python) and from the
@@ -352,7 +361,8 @@ prepared before Test & activate. The job's log opens in a new tab.
   Claude until root adds `machine: development`. On a server nobody, admins
   included, opens a shell of OmniaCLI's own user: the **Shell** opens in the
   user's sandbox (below), no **Claude**,
-  and **psql** only where it runs as another user (`run_as`, Docker). The page
+  and **psql** and **odoo-bin shell** only where they run as another user
+  (`run_as`, Docker). The page
   and the WebSocket refuse them too, also through a link: the machine the
   shell would run on decides. The kind is on the Options page and in
   OmniaCLI's log at every start. On a development machine nothing changes.
@@ -480,6 +490,18 @@ prepared before Test & activate. The job's log opens in a new tab.
   through sudo, which writes the variables it keeps in the system's log with
   their values: the venv's python, as that user, reads it from the Odoo
   config and starts psql (so do the database's report and the monitor).
+- **odoo-bin shell** (same roles, developer and admin; Odoo instances with an
+  `odoo-bin`; on a server only with `run_as`, and on Docker instances): the
+  same page running Odoo's own Python console on the instance, `odoo-bin
+  shell -c <Odoo config> -d <database> --workers=0` with the venv's python,
+  as the user OmniaCLI runs as or with `run_as` as that user (`sudo -n -u
+  <user>`: the sudoers line of the venv folder that the module update
+  already needs). `--workers=0`: with workers, Odoo's prefork server binds
+  the HTTP port the running instance holds (Odoo 16, 18, 19 and 20
+  `service/server.py`). On Docker, `odoo shell` in the Odoo service's
+  container through the compose helper, as the container's user, never
+  root. What is committed there (`env.cr.commit()`) stays in the database;
+  it ends when the console ends.
 - **Auto update**: per instance, every `interval_minutes` within `window`,
   OmniaCLI fetches every repository. When there are new commits it runs
   *git pull + restart* as an `auto` job. Only on a test or a staging: a
@@ -541,7 +563,9 @@ sudo cat /etc/omniacli/initial-admin-password     # password of user admin
 ```
 
 An upgrade is the same `apt install` of a newer package: the configuration,
-the servers, the users, the jobs and the backups stay.
+the servers, the users, the jobs and the backups stay. A stop or restart
+of OmniaCLI waits up to 10 seconds for the answers being sent, a download
+among them, then cuts them; a job still running is marked interrupted.
 
 The package:
 
@@ -902,6 +926,26 @@ user, event and text, and exports CSV and JSON. A workspace's admins read
 their workspace's entries only (its page, **Access log**): what was done and
 read on its instances, by anyone, and the logins of its users and tokens.
 
+**Failed logins**: 5 wrong logins of the login form within 15 minutes lock
+the login of that address, and of that user name from every address, for 5
+minutes (meanwhile even the right password is refused: "try again in N
+seconds"). An address whose login is locked 5 times within a day is
+**banned**: every request of it (pages, API, WebSockets) is refused with 403
+until an admin unbans it, on the Users page (**Banned addresses**,
+**Unban**) or on the machine, as OmniaCLI's user:
+
+```bash
+runuser -u omniacli -- omniacli unban-ip              # the banned addresses
+runuser -u omniacli -- omniacli unban-ip 203.0.113.7  # unbanned at once
+```
+
+The bans are kept in `banned_ips.json` next to `jobs_dir` (mode 600) and
+survive a restart; the counts of failures and locks do not. This machine's
+own addresses (loopback) are never banned: behind a proxy that passes no
+client address every client would be one. Behind nginx the address is the
+client's: uvicorn takes `X-Forwarded-For` from `127.0.0.1` only, its last
+address (the one nginx adds), so a client cannot choose it.
+
 Wrong passwords and tokens, and the logins refused for too many failures, need
 no login, so they have a file of their own, `access-failed.jsonl`, and cannot
 push out the rest: of them at most 10 a minute from an address and 300 from all
@@ -978,11 +1022,17 @@ Users page, and a CA file when its certificate is from the customer's own CA.
 - the Dashboard lists its live servers as `<link> › <server>`, with their
   load, and the filter finds them by link name too. A link that does not
   answer is shown as an error above the list;
+- a link that cannot be reached (a VPN off, a tunnel closed) is remembered:
+  the pages' reads of it are told so at once, not after the 10 s connect
+  timeout each (they would hold the browser's few connections to OmniaCLI,
+  and every click behind them), and OmniaCLI tries it again by itself 15 s
+  after each failure; actions on it are always tried;
 - its pages open here under `/links/<link>/`, with a bar saying which
   instance you are on: every action runs there, recorded as
   `manual: link <its name for you> (<your user>)`;
 - you act there with the lower of your role here and the link's role there.
-  Only users who log in here use links, not tokens;
+  Only users who log in here use links, not tokens, but for the MCP tools
+  that read one (see MCP interface);
 - an admin here uses every link; another user only a link that lists it
   (**Users** of the link on the Links page, `users:` in `links.yaml`): the
   others do not see it on the Dashboard nor among the tunnels, and get 403 on
@@ -1116,8 +1166,12 @@ headings and subheadings, four levels at most, in the order you choose. A
 member is a name of the list (`srv`, `cliente`) or a pattern of names
 (`acme-*`, `*`, `?` one character); an item shows under the first group
 that has it, itself or in a subgroup, then under the first of its subgroups
-that has it, the rest under "Others". The search finds an item by its groups
-too, and each viewer's folded groups are kept in its browser. A file of an
+that has it, the rest under "Others". The groups stand on the line of the
+list's title: a button shows or hides its group below, and its ▾ lists the
+subgroups, of every level, to show or hide one by one. Over the items of a
+group is its path (`Customers › Test machines`): a link of it shows the whole
+of that group. The search finds an item by its groups
+too, and each viewer's shown and hidden groups are kept in its browser. A file of an
 older OmniaCLI (one list for this instance's and the links' servers) is
 read as the groups of both: `srv` and `*` the servers', `customer/*` the
 link `customer`; a single server of a link (`customer/srv`) is dropped, the
@@ -1803,6 +1857,16 @@ grows its root partition, and adds a link through SSH to its OmniaCLI: its
 servers then show on the Dashboard under Linked. What a template needs and
 every step: [docs/vms.md](docs/vms.md).
 
+Above them, the page lists the **virtual machines** (`virtual_machines.yaml`
+next to the servers file): machines of a type given by a plugin (built in: a
+VirtualBox VM), each with an optional backup machine here or on a linked
+OmniaCLI, started, shut down, restarted or powered off as jobs, and each
+with its own named commands (a script of the machine), run as jobs too from
+the page, from a build script (`omniacli machine run <machine> <command>
+--wait`, or `omniacli machine script <machine> <program> [args] --wait` for
+a program by its path, with a link token of role admin) or through MCP
+([docs/vms.md](docs/vms.md), "Virtual machines as objects").
+
 `omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes
 a link token straight into the users file instead of printing the line (the
 VMs made from a template get theirs so); OmniaCLI reads it at its next start.
@@ -1835,7 +1899,11 @@ and the PostgreSQL role `odoo`, and lets OmniaCLI's user run the root helper
 A server is one environment: a **production**, or a **test** or **develop**
 server made of a production, its **parent** (`stage` and `parent` in the
 servers file; a server of before is a production, or a test when it has only
-a test). A production with test or develop servers is deleted after them;
+a test), or a **demo** server (Odoo 18 to 20, native or Docker, no parent)
+whose database is dropped and made again from nothing at the times of its cron, with the
+modules, demo data and language set in its form, or at once with
+**Recreate now** ([docs/environments.md](docs/environments.md), "Demo
+servers"). A production with test or develop servers is deleted after them;
 renaming it renames their parent; they use its git credentials, their own
 over them. A production's page lists them, theirs links it, and the lists
 show them right after it. On a test or develop server **Merge into
@@ -2570,6 +2638,25 @@ certificate in `/etc/omniacli/certs/<workspace>`, and its nginx site, lock
 and Let's Encrypt certificate if a publication after its last instance left
 them. A workspace made again with the name starts without a certificate.
 
+**A demo instance**: New instance's **Kind** *demo* makes the instance's
+test only, a server of stage `demo` (see *Demo servers* in
+[docs/environments.md](docs/environments.md)). The page asks its demo
+settings with the same widget as the server form (`templates/_demo.html`):
+when the database is made again (crontab), the modules (in place of the
+template's modules and language), the demo data, the language. The job: the
+disk, the root helper's `create-demo` (the template's project for the test
+only: two ports, one network), then the demo job itself, the Docker
+plugin's `recreate_database` (Odoo's version asked to the started project,
+`drop`, `init` with the modules, the demo option and the language, start),
+the server saved with `stage: demo` and its settings; a step that fails
+removes what was made. From then on the demo's cron makes the database
+again, and **Recreate now** on its page; *Change these settings* there
+changes its modules, cron, demo data and language. Its repositories take the test's
+branch only, its parameters are those of its test; **Remove** takes down
+its one project. Its names are the production's: `<instance>.<domain>` (and
+`<domain>` as main instance, `<sub>.<domain>` for its subdomains), no
+`.test.` name.
+
 **The customer's modules**: on the instance's page, **Modules › Code › Add a
 repository** takes an `https://` address (no user or token in it: those are
 the workspace's git credentials, on the workspace's page under External
@@ -2621,6 +2708,24 @@ A new database has the user **admin** with password **admin**: change it
 at the first login. **Remove** on the same page takes down both projects,
 deletes their databases, files and folders, then the server.
 
+An instance is its folder on the workspace's disk, and the root helper
+publishes the names of the folders it finds there. So the configuration
+page neither deletes nor renames an instance (`<workspace>-<instance>`):
+**Remove** on the workspace's page does. An instance folder left with no
+server (an older version deleted the server only, or a failed creation
+could not take its folder away) is listed on the workspace's page, *left
+on disk with no server*, with the same **Remove**: its containers, volumes
+and folder go, then the names are published again. Until then its names
+are published too, and one of them without DNS fails the Let's Encrypt
+certificate of the whole workspace. A server whose folder is gone already
+is removed by its **Remove** all the same.
+
+An instance its workspace's nginx site serves with https opens at that
+name (`https://<its first name>`) on the Dashboard and its server page,
+read from the site as the root helper last wrote it: with no certificate
+yet, or names changed and not published again, it opens at localhost and
+its port as before. A domain set on the server itself still wins.
+
 A template is a folder (`templates/<name>/` in this repository, installed
 by the package in `/usr/share/omniacli/templates`, root's): `template.json`
 (what it is and the fields it asks, each with its choices or pattern),
@@ -2638,8 +2743,12 @@ size: Odoo's `/tmp` is on the workspace's disk, so a backup needs the free space
 of its zip there), mounts of the instance's own folders
 only (`./…` and `../…`, never out of it), the configuration and the
 customer's addons read only, logging `json-file` with `max-size` and
-`max-file`. The first template is `odooplm-20` (the DockerOdooPLM image of
-Odoo 20, PostgreSQL 17). Its database's superuser is `postgres`, with a
+`max-file`. The templates are `odooplm-20` (the DockerOdooPLM image of
+Odoo 20, PostgreSQL 17), `odooplm-19` (Odoo 19, PostgreSQL 17) and
+`odooplm-18` (Odoo 18, PostgreSQL 16, as DockerOdooPLM's branch 18.0): the
+same files but for the images. On Odoo 18 a backup without filestore and
+test's filestore shared with production are not there (see the `docker`
+type). Each database's superuser is `postgres`, with a
 password Odoo does not know, and Odoo connects as `odoo`, without superuser;
 the top of the workspace's disk is `0750`, for root and OmniaCLI's group.
 
@@ -2919,6 +3028,7 @@ their names; the workspace's admins choose the rest on its page (**Names**):
 | `<domain>`, `test.<domain>` | production and test of the **main instance** (none chosen: these names go nowhere) |
 | `<instance>.<domain>`, `<instance>.test.<domain>` | production and test of every other instance (the main one answers on the domain only; its own names of before, `<main>.<domain>` and `<main>.test.<domain>`, send to its address with a `301`, so old links keep working) |
 | `<sub>.<domain>`, `<sub>.test.<domain>` | a **subdomain**: production and test of the instance it is given to |
+| `<instance>.<domain>`, `<sub>.<domain>` (and `<domain>` as main) | a **demo instance**'s test: it has no production, no `.test.` name |
 
 A subdomain is one label (`a-z 0-9 -`), never `test` nor an instance's name;
 an instance may not be named `test` or as a subdomain. **Save and publish**
@@ -5889,6 +5999,31 @@ services:
         max-file: "5"
 ```
 
+#### The logins to Odoo
+
+**Logins to Odoo**, under the charts of an instance on its server page (its
+admins: the machine's and its workspace's), says who logs in to its Odoo,
+how often and from where, over 24 hours, 7, 30 or 90 days: the successful
+and the failed logins by hour or day, the people with their counts and
+addresses, the addresses with theirs, those with 10 failed logins or more,
+and the last 50 (`odoologins.py`, the widget `_odoo_logins.html`). Nothing
+is added to Odoo: they are the records Odoo 16 to 20 write at INFO for every
+login, from the browser and from an integration's XML-RPC or JSON-RPC alike
+(`Login successful|failed for [db:…] login:… from <address>`), read every 5
+minutes from the log of every live instance as the Log page reads it
+(`odoologinsreader.py`, a stand-in for the instances' monitor that reads
+them on the branch it comes from). The address is the client's when Odoo
+runs with `proxy_mode` behind a proxy that sends `X-Forwarded-Host` (a
+workspace's sites do); else the proxy's. With a log level above info there
+is none.
+
+They are kept in `logins/<server>/<role>/<day>.jsonl` in OmniaCLI's state
+(folders 700, files 600), time, success, login and address only, 90 days;
+the purge deletes them. A login is what somebody typed, and a failed login whose name holds line
+breaks writes lines of its own choosing into Odoo's log: the line Odoo
+appends the real address to is counted as failed, but a forged line before
+it cannot be told from a real one.
+
 #### Docker Compose: what the helper does
 
 `omniacli compose-helper <folder> <action> [arguments]` takes these actions
@@ -5912,6 +6047,7 @@ as its arguments, never in a script's text:
 | `stop-service <service>` | that service stopped, the others kept running: an update stops Odoo before its code moves, its database stays up for the update of the modules |
 | `crons <database service> <database> off \| on <ids>` | the move of an instance to another machine: its crons switched off before its Odoo starts there (the ids of those that were on, on the output), on again by id once its names lead there; on the machine's cluster from a container of its own of the Odoo service |
 | `psql <database service> <db>` | `psql` on the caller's terminal (the web shell), as the image's `postgres`, else the container's own user: never root, its `\!` runs commands; a service that only has root is refused |
+| `odoo-shell <odoo service> <db>` | `odoo shell -d <db> --workers=0` on the caller's terminal (the web shell), as the container's own user: never root, it runs any Python code; a service that runs as root is refused |
 
 The zip goes through the helper's input and output: the helper never opens a
 file the caller names. The database connection is the one the official
@@ -6112,6 +6248,7 @@ servers:
 | Copy production to test | a new backup of production (kept with its backups), stop test, `odoo db load --force --neutralize` into the test database (a new `database.uuid`), update of the changed modules, start test. The dialog asks test's filestore: **shared with production** (the default: the backup without filestore, then the compose helper's `link-filestore` makes test's filestore of hard links to production's files; Odoo 19 and later), **a copy** of production's, or **none**. Refused when production and test run different Odoo versions; a step that fails leaves test stopped |
 | Log | `docker compose logs` of the Odoo service |
 | psql | `psql` in the database service |
+| odoo shell | `odoo shell` in the Odoo service, as its user |
 
 The repositories are the addons folders the project mounts into the
 container (`./addons-extra` of DockerOdooPLM): OmniaCLI pulls them on the
@@ -6642,12 +6779,20 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 | `database_report` | (developer token) the health of an instance's database, as Monitoring › Database shows it |
 | `instance_monitor` | whether an instance is well now (its verdict and causes), its tiles, its load, its requests and the counts of its log over 1h, 24h, 7d or 14d, as Monitoring shows it |
 | `stop_job` | stops a running job |
+| `list_machines` | (admin token) the virtual machines of the Virtual machines page: state, whether it takes commands, its commands, the account they run as |
+| `machine_action` | (admin token) start, shutdown, restart or poweroff a virtual machine, as a job of it |
+| `run_machine_command` | (admin token) one of a virtual machine's named commands, as a job of it (a stopped machine is started first, and shut down after 10 minutes with no command); fails when the program exits with a code other than 0 |
+| `run_machine_script` | (admin token) a program or script of a virtual machine, by its path, once; `args` one line, `timeout` in seconds |
 | `list_links`, `linked_tools`, `call_linked` | (a machine's token) the OmniaCLI this one is linked to, and their tools called through the link: one MCP for every machine |
 | `backup_test` | a backup (database and filestore) of the **test** instance; `options: {"no_filestore": true}` for the database only, `{"no_binaries": true}` with the binary columns emptied (those ticked in the instance's last Backup dialog, or `"binary_columns": ["table.column", ...]`) |
 | `backup` | a backup of a test or a staging (developer token) or of a **production** (admin token, no `confirm`, never a CI token); the same `options` |
 | `list_backups` | an instance's backups, each with its download path (a download asks a developer token) |
 | `read_server` | (admin token) a server's whole configuration, active or draft |
 | `add_draft_server` | (admin token) a new server, always a **draft**: it goes live only with Test & activate on the web |
+| `list_machines` | (admin token) the virtual machines of the Virtual machines page: state, whether it takes commands, its commands, the account they run as |
+| `machine_action` | (admin token) start, shutdown, restart or poweroff a virtual machine, as a job of it |
+| `run_machine_command` | (admin token) one of a virtual machine's named commands, as a job of it (a stopped machine is started first, and shut down after 10 minutes with no command); fails when the program exits with a code other than 0 |
+| `run_machine_script` | (admin token) a program or script of a virtual machine, by its path, once; `args` one line, `timeout` in seconds |
 | `dev_setup` | what a client needs to rebuild an instance locally: remote URLs (without credentials), branches, commits, `addons_path` as repository folders, Odoo and Python versions, the Odoo config options without secrets nor server paths, and the backups to download |
 | `upload_backup` | (admin token) a one-time URL (30 minutes, this token only, the size told, the SHA-256 checked when given) to `PUT` a database from outside: an Odoo backup zip or a plain SQL dump, into a workspace's import area (kept 7 days, as an upload of the Backups page); with `link` this OmniaCLI sends it on to that linked machine and keeps no copy |
 | `restore_new_instance` | (admin token) a new instance of a workspace from that file (or `backup_of` a server's backup): the template of its Odoo version (from the dump's module `base`, or its manifest), restored neutralized; first `dry_run` (the default) tells, starting nothing, the modules installed in the database without code in the new instance, grouped by OCA repository of the catalog (`add_repositories` adds them) or not found (a private repository, Odoo Enterprise); refused while modules are missing unless `allow_missing`; `staging_of` makes it a staging of a production (its mail caught); `template` makes it from another template of this machine of the **same Odoo series** (refused otherwise, and with `staging_of`), the dry run's `new_instance.template` naming the one it uses. On a linked machine through `call_linked` |
@@ -6666,6 +6811,16 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 With an admin token `dev_setup`, `backup` and `list_backups` also reach the
 draft servers (saved complete), and their backups download with that token;
 every other tool works on the active servers only.
+
+`list_servers`, `read_log`, `list_jobs` and `get_job` also read a linked
+instance, with `link` set to its name. The link is what gives access: the
+token acts there with the lower of its own role and of the role the other
+instance gave the link, on every link of this instance (the **Users** of a
+link are for those who log in). They read through the pages' JSON
+(`omniacli/linkread.py`), so the other instance needs no update; the link's
+token is never shown to the client. Of a linked log at most the last 8 MiB
+are read (a compose instance's: its last 300 lines), of the jobs the last
+200. The other tools work on this instance only.
 
 Access is by bearer token, never by the users' passwords. Create one per
 client on the **Users** page (the token is shown once), or by hand: add its
@@ -7521,6 +7676,10 @@ A plugin may also give:
   them: OmniaCLI's own python, as OmniaCLI's user.
 - **`db_shell()`**: the database client of the psql page (the command and
   its environment); without it, no psql button.
+- **`app_shell()`**, **`app_shell_as_service()`**: the application's own
+  console (Odoo: `odoo-bin shell`) on a page like psql's: its button's name,
+  the command and its environment; without it, no button. On a server only
+  when it runs as another user.
 - **`tunnel_address()`**: where a tunnel's connection goes, from the path
   of its first request (Odoo: the bus to the gevent port); by default the
   web port on `127.0.0.1`.

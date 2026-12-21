@@ -47,13 +47,13 @@ def _said(resp: httpx.Response) -> str:
     return text[:200] + ("..." if len(text) > 200 else "")
 
 
-def _refused(link: LinkTarget, resp: httpx.Response, what: str) -> JobFailed:
+def refused(link: LinkTarget, resp: httpx.Response, what: str, needs: str = "developer") -> JobFailed:
     said = _said(resp)
     said = f": {said}" if said else ""
     if resp.status_code == 401:
         return JobFailed(f"{link.name} refused the link's token: ask it for a new one{said}")
     if resp.status_code == 403:
-        return JobFailed(f"{link.name} refused {what}: the developer role is needed there, for the link "
+        return JobFailed(f"{link.name} refused {what}: the {needs} role is needed there, for the link "
                          f"and for you{said}")
     if resp.status_code == 404:
         return JobFailed(f"{link.name} does not know {what} (404){said}")
@@ -73,7 +73,7 @@ async def _remote_backup(job: Job, client: httpx.AsyncClient, link: LinkTarget, 
     except httpx.HTTPError as exc:
         raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
     if resp.status_code != 303:
-        raise _refused(link, resp, f"the backup of {where}")
+        raise refused(link, resp, f"the backup of {where}")
     remote_id = resp.headers.get("location", "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
     data = await follow(job, client, link, headers, remote_id, "the backup")
     name = str((data.get("result") or {}).get("file") or "")
@@ -86,25 +86,7 @@ async def follow(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers:
                  remote_id: str, what: str) -> dict:
     """The job remote_id there followed to its end, its lines in job's log;
     what it answered last (with its result). JobFailed unless it succeeded."""
-    seen = 0
-    try:
-        while True:
-            try:
-                resp = await client.get(f"/api/jobs/{remote_id}", params={"since": seen}, headers=headers)
-            except httpx.HTTPError as exc:
-                raise JobFailed(f"{link.name}: {describe_error(exc)} (its job {remote_id} goes on)") from exc
-            if resp.status_code != 200:
-                raise _refused(link, resp, f"the job {remote_id}")
-            data = resp.json()
-            for line in data.get("lines", []):
-                job.log(f"  {link.name}: {line}")
-            seen = data.get("next", seen)
-            if data.get("status") in _FINISHED:
-                break
-            await asyncio.sleep(POLL_EVERY)
-    except asyncio.CancelledError:
-        job.log(f"--- {what} on {link.name} (its job {remote_id}) is not stopped there")
-        raise
+    data = await follow_job(job, client, link, headers, remote_id, what)
     if data["status"] != "success":
         raise JobFailed(f"{what} on {link.name} {data['status']}: {data.get('error') or 'no reason given'}")
     return data
@@ -134,7 +116,7 @@ async def upload(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers:
     if resp.status_code == 403:
         raise JobFailed(f"{link.name} refused {path.name}: the admin role is needed there, for the link and for you")
     if resp.status_code in (401, 404):
-        raise _refused(link, resp, path.name)
+        raise refused(link, resp, path.name)
     if resp.status_code != 200:
         said = _said(resp)
         raise JobFailed(f"{link.name} refused {path.name}: {said or f'HTTP {resp.status_code}'}")
@@ -144,6 +126,67 @@ async def upload(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers:
         raise JobFailed(f"{link.name} did not answer JSON to {path.name}") from None
     job.log(f"{size >> 20} MiB in {time.monotonic() - started:.0f} s")
     return data if isinstance(data, dict) else {}
+
+
+# how long a link that does not answer is asked again while a job there is
+# followed (an SSH tunnel that restarts, a server that restarts its proxy)
+LOST_FOR = 300.0
+# answers of a proxy in front of an OmniaCLI that is not there for a moment
+_TRANSIENT = (502, 503, 504)
+
+
+async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict, remote_id: str,
+                     what: str, stop_there: bool = False, on_state=None) -> dict:
+    """Follow the job remote_id there until it ends, its log into job's, each
+    line marked with the link's name (on_state: called with each state
+    read); its last state. job stopped here:
+    with stop_there, the job there is asked to stop too (Stop there needs the
+    admin role), else it goes on."""
+    seen = 0
+    lost = None  # when the link stopped answering: until LOST_FOR, asked again
+    try:
+        while True:
+            try:
+                resp = await client.get(f"/api/jobs/{remote_id}", params={"since": seen}, headers=headers)
+                trouble = f"HTTP {resp.status_code}" if resp.status_code in _TRANSIENT else ""
+            except httpx.HTTPError as exc:
+                resp, trouble = None, describe_error(exc)
+            if trouble:
+                now = asyncio.get_running_loop().time()
+                if lost is None:
+                    lost = now
+                    job.log(f"--- {link.name} does not answer ({trouble}): asked again for "
+                            f"{int(LOST_FOR / 60)} minutes")
+                if now - lost > LOST_FOR:
+                    raise JobFailed(f"{link.name}: {trouble} for {int(LOST_FOR / 60)} minutes "
+                                    f"(its job {remote_id} goes on)")
+                await asyncio.sleep(max(POLL_EVERY, 5 * POLL_EVERY))
+                continue
+            if lost is not None:
+                job.log(f"--- {link.name} answers again")
+                lost = None
+            if resp.status_code != 200:
+                raise refused(link, resp, f"the job {remote_id}")
+            data = resp.json()
+            for line in data.get("lines", []):
+                job.log(f"  {link.name}: {line}")
+            seen = data.get("next", seen)
+            if on_state is not None:
+                on_state(data)
+            if data.get("status") in _FINISHED:
+                return data
+            await asyncio.sleep(POLL_EVERY)
+    except asyncio.CancelledError:
+        if not stop_there:
+            job.log(f"--- {what} on {link.name} (its job {remote_id}) is not stopped there")
+            raise
+        try:
+            resp = await asyncio.shield(client.post(f"/jobs/{remote_id}/stop", headers=headers))
+            job.log(f"--- {what} on {link.name} (its job {remote_id}): stop asked there"
+                    + ("" if resp.status_code in (303, 409) else f", it answered HTTP {resp.status_code}"))
+        except (httpx.HTTPError, asyncio.CancelledError) as exc:
+            job.log(f"--- {what} on {link.name} (its job {remote_id}) could not be stopped there: {exc}")
+        raise
 
 
 async def _download(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict,
@@ -157,7 +200,7 @@ async def _download(job: Job, client: httpx.AsyncClient, link: LinkTarget, heade
         async with client.stream("GET", f"/backups/{src.server}/{src.role}/{name}", headers=headers) as resp:
             if resp.status_code != 200:
                 await resp.aread()
-                raise _refused(link, resp, f"the backup {name} of {src.server}/{src.role}")
+                raise refused(link, resp, f"the backup {name} of {src.server}/{src.role}")
             length = int(resp.headers.get("content-length") or 0)
             # since: the page's first look gets a speed
             progress.update(done=0, total=length, since=time.time())
