@@ -75,11 +75,18 @@ def trusted_lines(trust) -> list[str]:
     return [*(f"    set_real_ip_from {a};" for a in found), "    real_ip_header X-Forwarded-For;"]
 
 
+# a path with a dot segment (/./, /../, as %2e too) answered 400 before Odoo: Odoo 19 builds its canonical URL with
+# urljoin, which refuses them («Dot segments are not allowed»), and the page of that error fails the same way, a
+# 500 traceback twice (upstream not fixed at 21/12/2026). $request_uri, as the visitor sent it: nginx normalises $uri
+DOT_SEGMENTS = '    if ($request_uri ~* "(^|/)(\\.|%2e){1,2}(/|\\?|$)") { return 400; }'
+
+
 def _locations(site: dict, headers: list[str], omniacli: str | None) -> list[str]:
     """The locations of an environment's server block: /websocket upgraded
     (to the http port when Odoo is threaded), OmniaCLI's own paths, the rest."""
     ws_port = site["websocket_port"] or site["http_port"]
-    return ["    location /websocket {",
+    return [DOT_SEGMENTS,
+            "    location /websocket {",
             f"        proxy_pass http://127.0.0.1:{ws_port};",
             "        proxy_http_version 1.1;",
             # a location's proxy_set_header replaces the server's: all again
@@ -289,6 +296,7 @@ def conf_text(workspace: str, sites: list[dict], tls: tuple[str, str] | None, ip
             out += [*hold_lines(), "}"]
             continue
         out += [*(maintenance_lines() if site.get("maintenance") else []),
+                DOT_SEGMENTS,
                 "    location /websocket {",
                 f"        proxy_pass http://127.0.0.1:{ws_port};",
                 "        proxy_http_version 1.1;",

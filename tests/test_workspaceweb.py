@@ -4,6 +4,7 @@
 certificate (Let's Encrypt or the customer's), and the workspace page that
 sets them."""
 import json
+import re
 import shutil
 import subprocess
 
@@ -101,6 +102,29 @@ def test_conf_text():
     assert "location /websocket {\n        proxy_pass http://127.0.0.1:20003;" in test
     assert test.count("proxy_set_header X-Forwarded-Proto $scheme;") == 2
     assert workspaceweb.workers("[options]\nworkers = 4\n") == 4 and workspaceweb.workers("[options]\n") == 0
+
+
+def test_a_dot_segment_is_refused_before_odoo():
+    """Odoo 19 answers a path with /../ with a 500 twice (urljoin refuses dot segments): nginx answers 400, on the
+    path as sent ($request_uri), in every block that reaches an Odoo, the relay's too; never in a held one."""
+    sites = [{"instance": "main", "role": "production", "names": ["acme.it"], "http_port": 20000, "websocket_port": None,
+              "relay_port": 30000},
+             {"instance": "shop", "role": "production", "names": ["shop.acme.it"], "http_port": 20004,
+              "websocket_port": None, "hold": True}]
+    https = workspaceweb.conf_text("acme", sites, ("/c/fullchain.pem", "/c/privkey.pem"), ipv6=False)
+    assert https.count(workspaceweb.DOT_SEGMENTS) == 2
+    assert workspaceweb.DOT_SEGMENTS not in https.split("# shop production")[1]
+    # before any location of its block: the server's rewrite phase, for every path
+    main = https.split("# main production\nserver {")[1]
+    assert main.index(workspaceweb.DOT_SEGMENTS) < main.index("location ")
+    assert "$request_uri" in workspaceweb.DOT_SEGMENTS and "$uri " not in workspaceweb.DOT_SEGMENTS
+    # the regex as nginx reads it (PCRE, ~* case-insensitive), against what a visitor sends
+    pattern = re.compile(re.search(r'~\* "(.*)"\)', workspaceweb.DOT_SEGMENTS).group(1), re.IGNORECASE)
+    for refused in ("/web/../x", "/..", "/./web", "/web/%2e%2e/x", "/web/%2E./x", "/a/.?x=1", "/x/..?y"):
+        assert pattern.search(refused), refused
+    for passed in ("/", "/web", "/web/login?redirect=%2Fodoo", "/shop/my.product-1", "/web/assets/1/web.assets.min.js",
+                   "/.well-known/acme-challenge/x", "/x/...", "/x/..y", "/web/content/a.b..c"):
+        assert not pattern.search(passed), passed
 
 
 DUMP = """nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
