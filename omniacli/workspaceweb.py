@@ -295,8 +295,9 @@ def conf_text(workspace: str, sites: list[dict], tls: tuple[str, str] | None, ip
         if site.get("hold"):
             out += [*hold_lines(), "}"]
             continue
-        out += [*(maintenance_lines() if site.get("maintenance") else []),
-                DOT_SEGMENTS,
+        # DOT_SEGMENTS first: switch_maintenance puts its lines right before the first location
+        out += [DOT_SEGMENTS,
+                *(maintenance_lines() if site.get("maintenance") else []),
                 "    location /websocket {",
                 f"        proxy_pass http://127.0.0.1:{ws_port};",
                 "        proxy_http_version 1.1;",

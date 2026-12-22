@@ -357,9 +357,12 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, o
             job.log(f"{repo.name}: {into} pushed")
             await run(job, ["git", *options, "-C", str(tree), "push", repo.url,
                             f"{after}:refs/heads/{into}"], timeout=FETCH_TIMEOUT, env=child_env(GIT_ENV))
+            # a newer git moves it already on the push (the clone's refspec maps the remote's branches);
             # a branch made here has no old value to check
-            await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{into}", after,
-                            *([before] if before else [])])
+            _, now = await capture(["git", "-C", str(path), "rev-parse", "-q", "--verify", f"refs/heads/{into}"])
+            if now.strip() != after:
+                await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{into}", after,
+                                *([before] if before else [])])
         return after, merged
     finally:
         shutil.rmtree(tree, ignore_errors=True)

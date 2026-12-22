@@ -6,6 +6,7 @@ does (the output's shape seen on VirtualBox 7.0.26), and every call is
 appended to the state's calls."""
 
 import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -27,6 +28,11 @@ def fail(message: str, code: int = 1):
     sys.exit(code)
 
 
+# one call at a time, from its read to its last save: two calls at once (a job's
+# program and a poll of the machine) each wrote the state it read, and one lost
+# the other's change; released by the exit, or before a long program sleeps
+LOCK = open(STATE.with_name(f"{STATE.name}.lock"), "w")
+fcntl.flock(LOCK, fcntl.LOCK_EX)
 state = json.loads(STATE.read_text())
 state["calls"].append(sys.argv[1:])
 
@@ -104,6 +110,7 @@ def guest_run(vm: dict, args: list):
         if script.get("sleep"):
             # a long program (stopped by its job)
             save()
+            fcntl.flock(LOCK, fcntl.LOCK_UN)
             import time
             time.sleep(script["sleep"])
         if script.get("exit"):

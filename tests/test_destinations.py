@@ -60,10 +60,12 @@ FAKE_RCLONE = textwrap.dedent('''\
             print("ERROR : directory not found"); sys.exit(3)
         else:
             found = sorted(folder.rglob("*")) if "-R" in args else sorted(folder.iterdir())
-        # each file's own time when asked (the expiry of the uploads reads it), else a fixed one
+        # each file's own time when asked (the expiry of the uploads reads it), else yesterday at 03:00:
+        # a fixed date became more than 30 days old, and the expiry took the uploads (22/12/2026)
         real = os.environ.get("FAKE_RCLONE_REAL_MTIME")
+        fixed = (datetime.date.today() - datetime.timedelta(days=1)).isoformat() + "T03:00:00Z"
         when = lambda p: (datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat()
-                          if real else "2026-11-20T03:00:00Z")
+                          if real else fixed)
         print(json.dumps([{{"Name": p.name, "Path": str(p.relative_to(folder)), "Size": p.stat().st_size,
                            "ModTime": when(p)}} for p in found if p.is_file()]))
     ''')
