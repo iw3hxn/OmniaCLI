@@ -88,7 +88,7 @@ from .uploads import Uploads
 from . import (buildhistory, buildinputs, builds, buildlinks, builduploads, buildsources,
                virtualmachines, vmshares, sharefiles, sharesync)
 from .diskhistory import DiskHistory, DiskRecorder
-from .customerview import CustomerView, hidden_from_customers
+from .customerview import CustomerView, hidden_from_customers, name_pattern
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
 from .auth import unknown_password
@@ -25543,7 +25543,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         own = ({n for ws, _ in me.workspaces if ws in settings.workspaces for n in (ws, *settings.workspaces[ws].servers)}
                | {m for ws, _ in me.workspaces if ws in settings.workspaces for m in settings.workspaces[ws].members}
                ) if view else set()
-        hidden_re = [re.compile(rf"(?<![\w.-]){re.escape(n)}(?![\w-])") for n in sorted(hidden - own, key=len, reverse=True)]
+        hidden_re = [re.compile(name_pattern(n)) for n in sorted(hidden - own, key=len, reverse=True)]
 
         def scrub(text):
             """A job's text as me reads it: a customer's without the machines' names."""
@@ -32999,7 +32999,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         provider = view.provider.replace("'", "\u2019")
         swaps = {**{n: provider for n in view.links}, **{n: elsewhere for n in names}}
         for name in sorted((n for n in swaps if n not in own), key=len, reverse=True):
-            text = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", swaps[name], text)
+            text = re.sub(name_pattern(name), swaps[name], text)
         return text
 
     def placed_failure(request: Request, me: Principal | None, link_name: str, why: str):

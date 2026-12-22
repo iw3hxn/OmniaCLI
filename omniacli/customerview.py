@@ -21,6 +21,16 @@ _UNIT_PATH = re.compile(r"(?<![\w.-])(?:var|opt|etc|srv|home|root|tmp|mnt|data|r
 # who a job's source names: "manual: <who>", "mcp: <who>"; a stop's line
 _SOURCE = re.compile(r"(?P<kind>manual|mcp|api): (?P<who>.+)\Z", re.S)
 _STOPPED_BY = re.compile(r"(?P<head>(?:\d\d:\d\d:\d\d )?--- stop asked by )(?P<who>.+)\Z", re.S)
+
+
+def name_pattern(name: str) -> str:
+    """A machine's or a link's name as a whole word of a text: not inside a longer name, nor the first label of a
+    longer host name (the link ridix is not ridix.cloudpepper.site, the address of an instance: 22/12/2026, the
+    customer's Instances read «un'altra macchina.cloudpepper.site», its Open link broken); a full stop after it,
+    closing a sentence, still ends it."""
+    return rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.[\w-])"
+
+
 # a linked OmniaCLI acting for one of its users: "link <name> (<who>)"
 _LINK_ACTOR = r"\blink {name}(?: \([A-Za-z0-9._@-]{{1,64}}\))?"
 
@@ -69,10 +79,10 @@ class CustomerView:
         for name in sorted(self.links, key=len, reverse=True):
             value = re.sub(_LINK_ACTOR.format(name=re.escape(name)), self.provider, value)
         for name in sorted(self.links | self.machines, key=len, reverse=True):
-            value = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", self.elsewhere if name in self.machines
+            value = re.sub(name_pattern(name), self.elsewhere if name in self.machines
                            else self.provider, value)
         for name in sorted(self.here - self.links - self.machines, key=len, reverse=True):
-            value = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", self.here_word, value)
+            value = re.sub(name_pattern(name), self.here_word, value)
         for name in sorted(self.offsite, key=len, reverse=True):
             value = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", self.offsite_word, value)
         value = _UNIT_PATH.sub(lambda m: "…" + m.group(0)[m.group(0).rindex("."):], value)

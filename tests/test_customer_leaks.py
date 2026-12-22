@@ -10,6 +10,7 @@ import json
 import re
 
 from omniacli import machines as machines_module
+from omniacli.customerview import CustomerView, name_pattern
 
 from .test_app import AUTH, LINK_TOKEN, POST, client  # noqa: F401 - client is a fixture
 from .test_delegated_scope import HEADERS_MCP, as_user, pair  # noqa: F401 - the fixture
@@ -68,3 +69,17 @@ async def test_a_member_deleted_leaves_no_session(pair):
     assert not any(v.get("user") == "as-user" for v in sessions._sessions.values())
     on_disk = json.loads(sessions.path.read_text()) if sessions.path.exists() else {}
     assert "as-user" not in json.dumps(on_disk)
+
+
+def test_a_machines_name_is_not_taken_out_of_an_instances_address():
+    """The link ridix and the address of an instance ridix.cloudpepper.site (22/12/2026: the customer's Instances
+    read «un'altra macchina.cloudpepper.site», its Open link broken): the name goes, the address stays."""
+    view = CustomerView("the provider", "another machine", links=frozenset({"ops"}),
+                        machines=frozenset({"ridix", "vps1.host.net"}))
+    assert view.text("copied from ridix to ridix.cloudpepper.site") == "copied from another machine to ridix.cloudpepper.site"
+    assert view.text('{"url": "ridix.cloudpepper.site", "machine": "ridix"}') == (
+        '{"url": "ridix.cloudpepper.site", "machine": "another machine"}')
+    # a full stop closing a sentence, a host name of the machine whole, a name inside another one
+    assert view.text("on ridix. Then vps1.host.net, ridix-2 and staging-ridix") == (
+        "on another machine. Then another machine, ridix-2 and staging-ridix")
+    assert not re.search(name_pattern("ridix"), "https://ridix.cloudpepper.site/web")
