@@ -321,8 +321,18 @@ def dump_db_manifest(cr):
 }
 
 
+# Odoo 20 has no odoo/service/db.py: the function is odoo/modules/db.py's, with another name (27/12/2026, the backup
+# of a 20.0-20261223 ended with «cannot import name 'db' from 'odoo.service'»)
+FAKE_ODOO_20 = {name: text for name, text in FAKE_ODOO.items() if name != "odoo/service/db.py"} | {
+    "odoo/modules/__init__.py": "",
+    "odoo/modules/registry.py": "",
+    "odoo/modules/db.py": FAKE_ODOO["odoo/service/db.py"].replace("def dump_db", "def _dump_db"),
+}
+
+
+@pytest.mark.parametrize("fake", [FAKE_ODOO, FAKE_ODOO_20], ids=["19", "20"])
 @pytest.mark.parametrize("filestore", [True, False])
-def test_the_stream_dump_writes_odoos_zip_to_the_output_and_nothing_in_the_container(tmp_path, filestore):
+def test_the_stream_dump_writes_odoos_zip_to_the_output_and_nothing_in_the_container(tmp_path, filestore, fake):
     """16/12/2026, allnow on 185-131-214-224: odoo db dump copied the 45 GB
     filestore into the container's /tmp and zipped it there before sending
     it, and the backup failed with 75 GB free. The zip of stream_dump.py is
@@ -332,7 +342,7 @@ def test_the_stream_dump_writes_odoos_zip_to_the_output_and_nothing_in_the_conta
     import sys
     import zipfile
 
-    for name, text in FAKE_ODOO.items():
+    for name, text in fake.items():
         (tmp_path / "lib" / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / "lib" / name).write_text(text)
     store = tmp_path / "data" / "filestore" / "shop"

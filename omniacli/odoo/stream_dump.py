@@ -30,7 +30,12 @@ import zipfile
 from contextlib import closing
 
 import odoo
-from odoo.service import db as service_db
+
+try:
+    from odoo.service.db import dump_db_manifest
+except ImportError:
+    # Odoo 20: the database manager's functions are in odoo.modules.db
+    from odoo.modules.db import _dump_db_manifest as dump_db_manifest
 from odoo.tools.misc import exec_pg_environ, find_pg_tool
 
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
@@ -62,7 +67,7 @@ def main(argv):
     if dump.wait():
         raise SystemExit(f"pg_dump of {name} ended with exit code {dump.returncode}")
     with closing(odoo.sql_db.db_connect(name).cursor()) as cr:
-        manifest = service_db.dump_db_manifest(cr)
+        manifest = dump_db_manifest(cr)
     out.writestr("manifest.json", json.dumps(manifest, indent=4))
     files = 0
     folder = odoo.tools.config.filestore(name)
