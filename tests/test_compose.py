@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 
 import subprocess
+import sys
 
 import pytest
 
@@ -618,7 +619,8 @@ def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path)
     repo.mkdir()
     (repo / "requirements.txt").write_text("num2words\n")
     fake = tmp_path / "python3"
-    fake.write_text('#!/bin/sh\ncase " $* " in *" --break-system-packages "*) exit 2;; esac\n'
+    fake.write_text('#!/bin/sh\n[ "$1" = -c ] && exit 1  # no old defusedxml\n'
+                    'case " $* " in *" --break-system-packages "*) exit 2;; esac\n'
                     'echo "$PIP_BREAK_SYSTEM_PACKAGES $*"\n')
     fake.chmod(0o755)
     script = composehelper.SCRIPTS["pip-requirements"].replace("/mnt/customer-addons", str(tmp_path))
@@ -626,6 +628,38 @@ def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path)
                           env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("1 -m pip install --user ") and str(repo / "requirements.txt") in done.stdout
+
+
+@pytest.mark.parametrize("version, pip_fails, installed", [
+    ("0.6.0", False, ["defusedxml==0.7.1", "-r"]),  # odoo:16.0
+    ("0.6.0", True, ["defusedxml==0.7.1", "-r"]),  # not installed: said, the repository's packages all the same
+    ("0.7.1", False, ["-r"]),
+    ("0.10.0", False, ["-r"]),
+    (None, False, ["-r"]),  # the image has none
+])
+def test_the_requirements_replace_a_defusedxml_that_breaks_elementtree(tmp_path, version, pip_fails, installed):
+    """defusedxml 0.6.0 of odoo:16.0: l10n_it_account does not load (xmlschema, 28/12/2026); replaced before the
+    repository's packages, so before a restore loads the modules, with a pip that has no --break-system-packages."""
+    repo, lib, fake = tmp_path / "l10n-italy", tmp_path / "lib", tmp_path / "bin"
+    for folder in (repo, lib, fake):
+        folder.mkdir()
+    (repo / "requirements.txt").write_text("codicefiscale\n")
+    # the image's own Python, with that defusedxml or none
+    (lib / "defusedxml.py").write_text(f"__version__ = {version!r}\n" if version else "raise ImportError\n")
+    python = fake / "python3"
+    python.write_text(f'#!/bin/sh\n[ "$1" = -c ] && PYTHONPATH={lib} exec {sys.executable} "$@"\n'
+                      'case " $* " in *" --break-system-packages "*) exit 2;; esac\n'
+                      f'echo "$PIP_BREAK_SYSTEM_PACKAGES $*" >> {tmp_path}/calls\n'
+                      f'case "$*" in *defusedxml*) exit {int(pip_fails)};; esac\n')
+    python.chmod(0o755)
+    script = composehelper.SCRIPTS["pip-requirements"].replace("/mnt/customer-addons", str(tmp_path))
+    done = subprocess.run(["sh", "-c", script, "sh", "l10n-italy"], capture_output=True, text=True,
+                          env={"PATH": f"{fake}:/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert [next(w for w in call.split() if w == "-r" or w.startswith("defusedxml")) for call in calls] == installed
+    assert all(call.startswith("1 -m pip install --user ") for call in calls)
+    assert ("WARNING: defusedxml" in done.stderr) is pip_fails
 
 
 def test_stop_service_stops_that_service_only(tmp_path, monkeypatch):

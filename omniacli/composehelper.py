@@ -177,7 +177,8 @@ command of the caller's, and runs docker with an environment of its own:
                                          its code moves), as its user: pip
                                          install --user of the
                                          requirements.txt of that repository
-                                         of addons (none: said), on the
+                                         of addons (none: said), a defusedxml
+                                         older than 0.7 replaced first, on the
                                          volume of its data, which its Odoo
                                          reads
     stop-service <service>               that service stopped, the others
@@ -765,8 +766,18 @@ SCRIPTS = {
                    + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
     # --break-system-packages as a variable: the pip of odoo:16.0 (20.3.4) refuses the option, and leaves alone a
     # variable it does not know
+    # first the image's defusedxml when older than 0.7: 0.6.0 (odoo:16.0) leaves in xml.etree a second ElementTree, all
+    # Python, and a module that reads schemas with xmlschema does not load (l10n_it_account: «append() argument must be
+    # xml.etree.ElementTree.Element, not Element»). Before the repository's own, whose pin wins; if it cannot be
+    # installed the job goes on, said: most modules do without
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
-                        'PIP_BREAK_SYSTEM_PACKAGES=1 exec python3 -m pip install --user --disable-pip-version-check '
+                        'export PIP_BREAK_SYSTEM_PACKAGES=1; '
+                        'if python3 -c "import defusedxml as d, sys; '
+                        'sys.exit(tuple(map(int, d.__version__.split(chr(46))[:2])) >= (0, 7))" 2>/dev/null; then '
+                        'python3 -m pip install --user --disable-pip-version-check --no-warn-script-location '
+                        'defusedxml==0.7.1 || echo "WARNING: defusedxml is older than 0.7 and was not updated: modules '
+                        'that use xmlschema (l10n_it_account) will not load" >&2; fi; '
+                        'exec python3 -m pip install --user --disable-pip-version-check '
                         '--no-warn-script-location -r "$f"; else echo "$1 has no requirements.txt"; fi',
     # --workers=0: with workers, Odoo's prefork server would bind the HTTP
     # port the running Odoo holds (Odoo 18 to 20 service/server.py)
