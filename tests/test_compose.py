@@ -611,6 +611,23 @@ def test_the_requirements_of_a_repository(tmp_path, monkeypatch):
             composehelper.commands(tmp_path, "pip-requirements", bad)
 
 
+def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path):
+    """The pip of odoo:16.0 (20.3.4) answers «no such option: --break-system-packages» with 2; the variable, which a
+    pip from 23.0.1 on reads, an older one leaves alone."""
+    repo = tmp_path / "web"
+    repo.mkdir()
+    (repo / "requirements.txt").write_text("num2words\n")
+    fake = tmp_path / "python3"
+    fake.write_text('#!/bin/sh\ncase " $* " in *" --break-system-packages "*) exit 2;; esac\n'
+                    'echo "$PIP_BREAK_SYSTEM_PACKAGES $*"\n')
+    fake.chmod(0o755)
+    script = composehelper.SCRIPTS["pip-requirements"].replace("/mnt/customer-addons", str(tmp_path))
+    done = subprocess.run(["sh", "-c", script, "sh", "web"], capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("1 -m pip install --user ") and str(repo / "requirements.txt") in done.stdout
+
+
 def test_stop_service_stops_that_service_only(tmp_path, monkeypatch):
     """An update stops the Odoo service before its code moves, its database kept for the update of the modules."""
     monkeypatch.setattr(composehelper, "services", lambda project: ["odoo", "db"])

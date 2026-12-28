@@ -763,8 +763,10 @@ SCRIPTS = {
     # its own, while the instance's Odoo keeps serving
     "next-update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH.replace("{old_exit}", str(OLD_PYTHON_EXIT))
                    + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
+    # --break-system-packages as a variable: the pip of odoo:16.0 (20.3.4) refuses the option, and leaves alone a
+    # variable it does not know
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
-                        'exec python3 -m pip install --user --break-system-packages --disable-pip-version-check '
+                        'PIP_BREAK_SYSTEM_PACKAGES=1 exec python3 -m pip install --user --disable-pip-version-check '
                         '--no-warn-script-location -r "$f"; else echo "$1 has no requirements.txt"; fi',
     # --workers=0: with workers, Odoo's prefork server would bind the HTTP
     # port the running Odoo holds (Odoo 18 to 20 service/server.py)

@@ -450,8 +450,8 @@ class DockerPlugin(ServicePlugin):
              "kind": "command"},
             {"label": "Update all modules", "value": f"{cd}run --rm {opts.odoo_service} odoo -d {db} -u all "
                                                      "--stop-after-init --no-http", "kind": "command"},
-            {"label": "Install Python packages", "value": f"{cd}exec {opts.odoo_service} python3 -m pip install "
-                                                          "--user --break-system-packages ...", "kind": "command"},
+            {"label": "Install Python packages", "value": f"{cd}exec -e PIP_BREAK_SYSTEM_PACKAGES=1 {opts.odoo_service} "
+                                                          "python3 -m pip install --user ...", "kind": "command"},
             # on the machine's cluster: from the Odoo service, as its own role
             {"label": "psql", "value": f"{cd}exec {opts.odoo_service} psql {db}" if opts.db_service in (MACHINE_DB, REMOTE_DB)
              else f"{cd}exec {opts.db_service} sh -c 'exec psql -U \"$POSTGRES_USER\" {db}'", "kind": "command"},
