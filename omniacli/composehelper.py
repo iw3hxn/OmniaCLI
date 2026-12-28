@@ -178,7 +178,8 @@ command of the caller's, and runs docker with an environment of its own:
                                          install --user of the
                                          requirements.txt of that repository
                                          of addons (none: said), a defusedxml
-                                         older than 0.7 replaced first, on the
+                                         older than 0.7 or cut half way
+                                         replaced first, on the
                                          volume of its data, which its Odoo
                                          reads
     stop-service <service>               that service stopped, the others
@@ -769,15 +770,19 @@ SCRIPTS = {
     # first the image's defusedxml when older than 0.7: once imported, 0.6.0 (odoo:16.0) leaves in xml.etree a second
     # ElementTree, all Python, and xmlschema imported after it reads no schema: with openpyxl (OCA/reporting-engine),
     # which imports it, l10n_it_account does not load («append() argument must be xml.etree.ElementTree.Element, not
-    # Element»). Before the repository's own, whose pin wins; if it cannot be installed the job goes on, said: most
-    # modules do without
+    # Element»). One that a pip cut half way left without some files is replaced too: whole is the last name of the
+    # last file pip writes. An image with none is left so. Before the repository's own packages, once for each
+    # repository: a pin of one lasts until the next. If it cannot be installed the job goes on, said: most modules do
+    # without
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
                         'export PIP_BREAK_SYSTEM_PACKAGES=1; '
-                        'if python3 -c "import defusedxml as d, sys; '
-                        'sys.exit(tuple(map(int, d.__version__.split(chr(46))[:2])) >= (0, 7))" 2>/dev/null; then '
-                        'python3 -m pip install --user --disable-pip-version-check --no-warn-script-location '
-                        'defusedxml==0.7.1 || echo "WARNING: defusedxml is older than 0.7 and was not updated: modules '
-                        'that use xmlschema (l10n_it_account) will not load" >&2; fi; '
+                        'if ! python3 -c "import importlib.util as u, sys; u.find_spec(\'defusedxml\') or sys.exit(0); '
+                        'import defusedxml as d; from defusedxml.xmlrpc import unmonkey_patch; '
+                        'sys.exit(tuple(map(int, d.__version__.split(chr(46))[:2])) < (0, 7))" 2>/dev/null; then '
+                        'python3 -m pip install --user --force-reinstall --disable-pip-version-check '
+                        '--no-warn-script-location defusedxml==0.7.1 || echo "WARNING: defusedxml is older than 0.7 or '
+                        'lacks some of its files, and was not replaced: modules that use xmlschema (l10n_it_account) '
+                        'will not load" >&2; fi; '
                         'exec python3 -m pip install --user --disable-pip-version-check '
                         '--no-warn-script-location -r "$f"; else echo "$1 has no requirements.txt"; fi',
     # --workers=0: with workers, Odoo's prefork server would bind the HTTP

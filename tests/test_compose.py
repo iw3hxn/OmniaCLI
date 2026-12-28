@@ -619,7 +619,7 @@ def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path)
     repo.mkdir()
     (repo / "requirements.txt").write_text("num2words\n")
     fake = tmp_path / "python3"
-    fake.write_text('#!/bin/sh\n[ "$1" = -c ] && exit 1  # no old defusedxml\n'
+    fake.write_text('#!/bin/sh\n[ "$1" = -c ] && exit 0  # no old defusedxml\n'
                     'case " $* " in *" --break-system-packages "*) exit 2;; esac\n'
                     'echo "$PIP_BREAK_SYSTEM_PACKAGES $*"\n')
     fake.chmod(0o755)
@@ -636,6 +636,8 @@ def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path)
     ("0.7.1", False, ["-r"]),
     ("0.10.0", False, ["-r"]),
     (None, False, ["-r"]),  # the image has none
+    ("0.7.1 without xmlrpc.py", False, ["defusedxml==0.7.1", "-r"]),  # a pip cut while it copied the files
+    ("0.7.1 with an empty xmlrpc.py", False, ["defusedxml==0.7.1", "-r"]),
 ])
 def test_the_requirements_replace_a_defusedxml_that_breaks_elementtree(tmp_path, version, pip_fails, installed):
     """defusedxml 0.6.0 of odoo:16.0, imported by openpyxl before xmlschema: l10n_it_account does not load (28/12/2026);
@@ -645,10 +647,15 @@ def test_the_requirements_replace_a_defusedxml_that_breaks_elementtree(tmp_path,
     for folder in (repo, lib, fake):
         folder.mkdir()
     (repo / "requirements.txt").write_text("codicefiscale\n")
-    # the image's own Python, with that defusedxml or none
-    (lib / "defusedxml.py").write_text(f"__version__ = {version!r}\n" if version else "raise ImportError\n")
+    # the image's own Python, with that defusedxml or none (-S -s: not this machine's)
+    if version:
+        number, _, cut = version.partition(" ")
+        (lib / "defusedxml").mkdir()
+        (lib / "defusedxml" / "__init__.py").write_text(f"__version__ = {number!r}\n")
+        if "without" not in cut:
+            (lib / "defusedxml" / "xmlrpc.py").write_text("" if cut else "def unmonkey_patch():\n    pass\n")
     python = fake / "python3"
-    python.write_text(f'#!/bin/sh\n[ "$1" = -c ] && PYTHONPATH={lib} exec {sys.executable} "$@"\n'
+    python.write_text(f'#!/bin/sh\n[ "$1" = -c ] && PYTHONPATH={lib} exec {sys.executable} -S -s "$@"\n'
                       'case " $* " in *" --break-system-packages "*) exit 2;; esac\n'
                       f'echo "$PIP_BREAK_SYSTEM_PACKAGES $*" >> {tmp_path}/calls\n'
                       f'case "$*" in *defusedxml*) exit {int(pip_fails)};; esac\n')
