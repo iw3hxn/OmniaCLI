@@ -766,10 +766,11 @@ SCRIPTS = {
                    + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
     # --break-system-packages as a variable: the pip of odoo:16.0 (20.3.4) refuses the option, and leaves alone a
     # variable it does not know
-    # first the image's defusedxml when older than 0.7: 0.6.0 (odoo:16.0) leaves in xml.etree a second ElementTree, all
-    # Python, and a module that reads schemas with xmlschema does not load (l10n_it_account: «append() argument must be
-    # xml.etree.ElementTree.Element, not Element»). Before the repository's own, whose pin wins; if it cannot be
-    # installed the job goes on, said: most modules do without
+    # first the image's defusedxml when older than 0.7: once imported, 0.6.0 (odoo:16.0) leaves in xml.etree a second
+    # ElementTree, all Python, and xmlschema imported after it reads no schema: with openpyxl (OCA/reporting-engine),
+    # which imports it, l10n_it_account does not load («append() argument must be xml.etree.ElementTree.Element, not
+    # Element»). Before the repository's own, whose pin wins; if it cannot be installed the job goes on, said: most
+    # modules do without
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
                         'export PIP_BREAK_SYSTEM_PACKAGES=1; '
                         'if python3 -c "import defusedxml as d, sys; '

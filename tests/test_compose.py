@@ -638,8 +638,9 @@ def test_the_requirements_with_a_pip_that_has_no_break_system_packages(tmp_path)
     (None, False, ["-r"]),  # the image has none
 ])
 def test_the_requirements_replace_a_defusedxml_that_breaks_elementtree(tmp_path, version, pip_fails, installed):
-    """defusedxml 0.6.0 of odoo:16.0: l10n_it_account does not load (xmlschema, 28/12/2026); replaced before the
-    repository's packages, so before a restore loads the modules, with a pip that has no --break-system-packages."""
+    """defusedxml 0.6.0 of odoo:16.0, imported by openpyxl before xmlschema: l10n_it_account does not load (28/12/2026);
+    replaced before the repository's packages, so before a restore loads the modules, with a pip that has no
+    --break-system-packages."""
     repo, lib, fake = tmp_path / "l10n-italy", tmp_path / "lib", tmp_path / "bin"
     for folder in (repo, lib, fake):
         folder.mkdir()
