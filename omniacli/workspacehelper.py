@@ -859,8 +859,14 @@ def unit_name(mount: Path) -> str:
 def unit_text(image: Path, mount: Path, name: str) -> str:
     # after its storage's check: never a disk of a storage that is not the one set up
     check = check_unit_name(mount.parent)
+    # no default dependencies: a mount unit is otherwise Before=local-fs.target,
+    # and its storage's check is After=local-fs.target, a cycle that systemd
+    # breaks at boot by dropping the disk's start (the workspace's instances
+    # found their folders empty, 29/12/2026); umount.target is what the
+    # defaults gave for the shutdown
     return ("# written by omniacli workspace-helper: the virtual disk of workspace " + name + "\n"
-            "[Unit]\nDescription=OmniaCLI workspace " + name + "\nBefore=docker.service\n"
+            "[Unit]\nDescription=OmniaCLI workspace " + name + "\nDefaultDependencies=no\n"
+            "Conflicts=umount.target\nBefore=umount.target docker.service\n"
             f"Requires={check}\nAfter={check}\n"
             f"[Mount]\nWhat={image}\nWhere={mount}\nType=ext4\nOptions={MOUNT_OPTIONS}\n"
             "[Install]\nWantedBy=multi-user.target\n")

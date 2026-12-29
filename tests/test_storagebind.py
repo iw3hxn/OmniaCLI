@@ -94,7 +94,12 @@ def test_a_storage_is_bound_and_checked(binds):
     # a workspace's disk waits for its storage's unit
     image, mount = workspacehelper.workspace("acme", "mine")
     assert image == target / ".disks" / "acme.img" and mount == target / "acme"
-    assert f"Requires={unit}\nAfter={unit}\n" in workspacehelper.unit_text(image, mount, "acme")
+    text = workspacehelper.unit_text(image, mount, "acme")
+    assert f"Requires={unit}\nAfter={unit}\n" in text
+    # never Before=local-fs.target, which the check is after: a cycle, and
+    # systemd drops the disk at boot
+    assert "DefaultDependencies=no\n" in text and "Before=umount.target docker.service\n" in text
+    assert "local-fs.target" not in text
 
 
 def test_a_new_folder_of_a_storage(binds):
