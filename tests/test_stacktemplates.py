@@ -189,7 +189,8 @@ def test_disk(root):
     assert ["mkfs.ext4", "-q", "-F", str(image)] in root["calls"]
     assert ["chattr", "+i", str(root["storage"] / "acme")] in root["calls"]
     unit = (root["systemd"] / "srv-acme.mount").read_text()
-    assert f"What={image}" in unit and "Options=loop,nosuid,nodev\n" in unit and "Before=docker.service" in unit
+    assert f"What={image}" in unit and "Options=loop,nosuid,nodev\n" in unit
+    assert "Before=umount.target docker.service\n" in unit
     assert (root["systemd"] / "docker.service.d" / "omniacli-acme.conf").read_text().endswith("After=srv-acme.mount\n")
     assert ["systemctl", "enable", "--now", "srv-acme.mount"] in root["calls"]
     # larger: grown, mounted; smaller: refused

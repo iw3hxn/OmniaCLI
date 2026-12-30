@@ -93,7 +93,9 @@ run code as OmniaCLI's user.
   # /etc/systemd/system/<systemd-escape --path of the mount point>.mount
   [Unit]
   Description=OmniaCLI workspace acme
-  Before=docker.service
+  DefaultDependencies=no
+  Conflicts=umount.target
+  Before=umount.target docker.service
   [Mount]
   What=/srv/omniacli/.disks/acme.img
   Where=/srv/omniacli/acme
