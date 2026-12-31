@@ -544,6 +544,17 @@ for i in $(seq 0 255); do [ -e "/dev/loop$i" ] || mknod "/dev/loop$i" b 7 "$i" 2
     losetup -a; ls /dev/loop* | tr '\n' ' '; fail "the disk of w1"; }
 findmnt -n "$B_USER/w1" >/dev/null || fail "the disk of w1 not mounted on $B_USER/w1"
 grep -q "Requires=omniacli-storage-$(basename "$B_USER").service" /etc/systemd/system/*w1.mount || fail "the disk of w1 does not wait for its storage's check"
+# its unit as an OmniaCLI up to 2026.1.5557 wrote it (a cycle at boot): storage-setup, which every update runs,
+# writes it again, and the disk stays mounted
+W1_FILE=$(ls /etc/systemd/system/*w1.mount)
+cp "$W1_FILE" /tmp/w1.mount
+sed -i -e '/^DefaultDependencies=no$/d' -e '/^Conflicts=umount.target$/d' \
+    -e 's/^Before=umount.target docker.service$/Before=docker.service/' "$W1_FILE"
+cmp -s "$W1_FILE" /tmp/w1.mount && fail "the unit of w1 has no line that takes it out of the cycle"
+"$HELPER" workspace-helper storage-setup > /tmp/setup.json 2>&1 || { cat /tmp/setup.json; fail "storage-setup"; }
+cmp "$W1_FILE" /tmp/w1.mount || fail "the unit of w1 not written again"
+findmnt -n "$B_USER/w1" >/dev/null || fail "the disk of w1 lost by storage-setup"
+{ systemd-analyze verify "$W1_FILE" 2>&1 || true; } | has "ordering cycle" && fail "the unit of w1 is in an ordering cycle"
 # the user, everything running, renames a folder above the storage and plants its own
 su dev -s /bin/sh -c "mv /srv/userdisk/mine /srv/userdisk/moved && mkdir -p $WS_USER && echo planted > $WS_USER/marker" \
     || fail "dev could not rename its own folders"

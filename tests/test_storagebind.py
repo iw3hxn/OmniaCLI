@@ -239,6 +239,32 @@ def test_storage_setup(binds, tmp_path):
     assert {"storage-setup", "storage-check", "storage-reset"} <= set(workspacehelper.ACTIONS)
 
 
+def test_the_disks_units_of_before_are_written_again(binds):
+    """An update of the package gives the disks made before it the unit that
+    mounts at boot, and touches no disk."""
+    systemd, target, calls = binds["systemd"], binds["target"], binds["calls"]
+    today = workspacehelper.unit_text(target / ".disks" / "acme.img", target / "acme", "acme")
+    before = today.replace("DefaultDependencies=no\nConflicts=umount.target\nBefore=umount.target docker.service\n",
+                           "Before=docker.service\n")
+    assert before != today
+    (systemd / "acme.mount").write_text(before)
+    binds["mounted"][f"{target}/acme"] = "image"
+    # left alone: a disk on the storage's own folder (before the binds), and a unit that is not the helper's
+    alone = {"old.mount": before.replace(f"Where={target}/acme", "Where=/srv/omniacli/acme"),
+             "other.mount": before.replace("# written by omniacli", "# written by someone")}
+    for unit, text in alone.items():
+        (systemd / unit).write_text(text)
+    found = workspacehelper.storage_setup()["storages"]
+    assert (systemd / "acme.mount").read_text() == today
+    assert found["disk of acme"].startswith("its unit written again")
+    assert {unit: (systemd / unit).read_text() for unit in alone} == alone
+    assert binds["mounted"][f"{target}/acme"] == "image"
+    assert ["systemctl", "daemon-reload"] in calls
+    assert not any("acme" in " ".join(call) for call in calls if call[0] in ("systemctl", "mount", "umount"))
+    # again: nothing to write
+    assert "disk of acme" not in workspacehelper.storage_setup()["storages"]
+
+
 def test_a_bind_of_the_same_file_system_is_a_mount(monkeypatch, tmp_path):
     """os.path.ismount misses it (same device): the kernel's list sees it."""
     info = tmp_path / "mountinfo"

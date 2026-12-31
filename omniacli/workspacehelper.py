@@ -786,11 +786,44 @@ def _stale_units(roots: dict[str, str]) -> list[Path]:
     return found
 
 
+DISK_UNIT_HEAD = "# written by omniacli workspace-helper: the virtual disk of workspace "
+
+
+def _disk_units_again(roots: dict[str, str]) -> dict[str, str]:
+    """The units of the workspaces' disks on the storages of roots with the
+    text of today (unit_text): one written by an OmniaCLI of before keeps its
+    own until its disk is made larger, and those up to 2026.1.5557 did not
+    mount at boot (an ordering cycle, 29/12/2026). The file only, for the next
+    boot: a mounted disk stays mounted, and a drop-in is left as it is. The
+    caller reloads systemd."""
+    found = {}
+    for path in sorted(SYSTEMD.glob("*.mount")):
+        text = path.read_text(errors="replace")
+        if not text.startswith(DISK_UNIT_HEAD):
+            continue
+        name = text.splitlines()[0][len(DISK_UNIT_HEAD):].strip()
+        image, mount = (next((line[len(key):] for line in text.splitlines() if line.startswith(key)), "")
+                        for key in ("What=", "Where="))
+        # a disk of before the storages' binds (mounted on the storage's own folder) waits for no check: no cycle
+        if not image or Path(mount).name != name or not any(Path(mount).parent == bound(s) for s in roots):
+            continue
+        new = unit_text(Path(image), Path(mount), name)
+        if new != text:
+            try:
+                _write(path, new)
+            except OSError as exc:
+                found[f"disk of {name}"] = f"its unit was not written again: {exc}"
+                continue
+            found[f"disk of {name}"] = "its unit written again, for the next boot (the disk is not touched)"
+    return found
+
+
 def storage_setup() -> dict:
     """Every storage of workspaces.storage whose folder exists bound and
     checked (the package runs it); one that fails is told, the others are
     bound. The units of storages no longer there, and the binds of before,
-    are taken away when nothing of theirs is mounted."""
+    are taken away when nothing of theirs is mounted; those of the
+    workspaces' disks are written again when their text is of before."""
     found, roots = {}, storage_roots()
     for path in _stale_units(roots):
         where = next((line[6:] for line in path.read_text().splitlines() if line.startswith("Where=")), "")
@@ -804,6 +837,7 @@ def storage_setup() -> dict:
         if _is_mount(target):
             _run("umount", str(target), check=False)
         found[path.name] = "removed"
+    found.update(_disk_units_again(roots))
     _run("systemctl", "daemon-reload", check=False)
     for storage, folder in roots.items():
         if not Path(folder).is_dir():
@@ -864,7 +898,7 @@ def unit_text(image: Path, mount: Path, name: str) -> str:
     # breaks at boot by dropping the disk's start (the workspace's instances
     # found their folders empty, 29/12/2026); umount.target is what the
     # defaults gave for the shutdown
-    return ("# written by omniacli workspace-helper: the virtual disk of workspace " + name + "\n"
+    return (DISK_UNIT_HEAD + name + "\n"
             "[Unit]\nDescription=OmniaCLI workspace " + name + "\nDefaultDependencies=no\n"
             "Conflicts=umount.target\nBefore=umount.target docker.service\n"
             f"Requires={check}\nAfter={check}\n"

@@ -105,6 +105,10 @@ run code as OmniaCLI's user.
   WantedBy=multi-user.target docker.service
   ```
 
+  An update of the package writes the units of before again with today's
+  text (`workspace-helper storage-setup`), for the next boot: no disk is
+  unmounted.
+
 - Docker starts after the disks: a drop-in
   `/etc/systemd/system/docker.service.d/omniacli-workspaces.conf` with
   `After=` on them. Not `RequiresMountsFor=`: one disk that fails to mount
