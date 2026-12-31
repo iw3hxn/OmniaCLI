@@ -204,12 +204,15 @@
 .ws-rows td { vertical-align: middle; }
 .ws-rows tbody.ws-item > tr.ws-row { cursor: pointer; height: 56px; }
 .ws-rows tbody.ws-item > tr.ws-row:hover > td { background: var(--panel-2); }
-.ws-rows .ws-toggle { min-width: 32px; padding: 2px 8px; margin-right: 6px; }
+/* the arrow, then the texts in one column: the name and its label on one line of writing, the domain under the name */
+.ws-rows .ws-first { display: flex; align-items: center; gap: 10px; }
+.ws-rows .ws-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; padding: 0; }
 .ws-rows .ws-toggle[aria-expanded="true"] .ws-caret { display: inline-block; transform: rotate(90deg); }
-.ws-rows .ws-name { font-weight: var(--fw-semibold); max-width: 22ch; display: inline-block; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; vertical-align: bottom; }
-.ws-rows .ws-domain { display: block; margin: 2px 0 0 44px; }
-.ws-rows .ws-phone { display: none; margin: 2px 0 0 44px; }
+.ws-rows .ws-texts { min-width: 0; }
+.ws-rows .ws-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.ws-rows .ws-name { font-weight: var(--fw-semibold); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-rows .ws-domain { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.ws-rows .ws-phone { display: none; margin-top: 2px; }
 .ws-rows .ws-warn { color: var(--warn); } .ws-rows .ws-err { color: var(--err); } .ws-rows .ws-ok { color: var(--ok); }
 .ws-rows .ws-dim > td { opacity: .6; }
 .ws-machine-row td { color: var(--warn); } .ws-machine-row.older td { color: var(--info); }
@@ -244,7 +247,6 @@
   .ws-rows .ws-toggle { min-height: var(--control-h); min-width: var(--control-h); }
   .ws-block .ws-acts { display: none; }
   .ws-rows .ws-phone { display: block; }
-  .ws-rows .ws-domain, .ws-rows .ws-phone { margin-left: 50px; }
   .ws-more, .ws-more > td, .ws-machine-row, .ws-machine-row > td, .ws-skel, .ws-skel > td { display: block; }
 }
 </style>
@@ -682,10 +684,11 @@
     const state = level ? el("span", {class: level === 2 ? "ws-err" : "ws-warn", title: stateTitle}, omniaIcon(level === 2 ? "circle-x" : "triangle-alert"), " ", fill(T.toLook, {n: ws.watch.length}), handed ? " · " : null, handed)
                         : handed || el("span", {class: "ws-ok"}, omniaIcon("check"), " ", T.fine);
     const phone = [MACHINE_COLUMN ? m.name : null, instancesText, users !== "—" ? plural(Number(users), T.usersN1, T.usersN) : null, diskText].filter(Boolean).join(" · ");
-    const first = el("td", {}, toggle, name, ws.label && ws.label !== ws.name ? el("span", {class: "muted"}, " " + ws.label) : null,
-      ws.storage_problem ? el("span", {class: "badge error", title: ws.storage_problem}, T.unusable) : null,
+    const first = el("td", {}, el("div", {class: "ws-first"}, toggle, el("div", {class: "ws-texts"},
+      el("div", {class: "ws-title"}, name, ws.label && ws.label !== ws.name ? el("span", {class: "muted"}, ws.label) : null,
+        ws.storage_problem ? el("span", {class: "badge error", title: ws.storage_problem}, T.unusable) : null),
       ws.domain ? el("span", {class: "small mono muted ws-domain"}, ws.domain) : null,
-      el("span", {class: "small ws-phone"}, phone));
+      el("span", {class: "small ws-phone"}, phone))));
     const cells = [first, el("td", {}, state)];
     if (MACHINE_COLUMN) cells.push(el("td", {class: "hide-sm"}, m.name || T.here,
       farNames.length ? el("span", {class: "small", title: farNames.map((n) => fill(T.stagingsOn, {n: far.filter((s) => s.machine.name === n).length, machine: n})).join(", ")}, " " + fill(T.plusMachine, {machine: farNames.join(", ")})) : null));
